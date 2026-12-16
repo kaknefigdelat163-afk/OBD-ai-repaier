@@ -47,7 +47,6 @@ object ObdCatalog {
     )
 
     val crankPidIds = setOf(0x0C, 0x23, 0x0A, 0x11)
-
     val oemCamDids: List<OemDidDef> = emptyList()
 
     fun isCamOrCrankDtc(code: String): Boolean {
@@ -55,7 +54,6 @@ object ObdCatalog {
         return prefixes.any { code.startsWith(it) }
     }
 }
-
 class Elm327Engine(private val device: BluetoothDevice) {
     private val sppUuid: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
     private var socket: BluetoothSocket? = null
@@ -90,6 +88,30 @@ class Elm327Engine(private val device: BluetoothDevice) {
         }
 
     @SuppressLint("MissingPermission")
+    suspend fun scanSelectedPids(
+        carInfo: String,
+        pidNames: List<String>,
+        durationSec: Int
+    ): JSONObject = withContext(Dispatchers.IO) {
+        try {
+            openAndInit()
+            val battery = sendCmd("ATRV")
+            val wanted = pidNames.toSet()
+            val chosen = ObdCatalog.core.filter { it.name in wanted }
+                .ifEmpty { ObdCatalog.core }
+            val metrics = recordWindow(chosen, durationSec)
+            JSONObject()
+                .put("car", carInfo)
+                .put("mode", "targeted_step")
+                .put("battery", battery)
+                .put("window_sec", durationSec)
+                .put("metrics", metrics)
+        } finally {
+            runCatching { socket?.close() }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
     suspend fun scanIgnitionOnly(carInfo: String): JSONObject =
         withContext(Dispatchers.IO) {
             try {
@@ -100,7 +122,6 @@ class Elm327Engine(private val device: BluetoothDevice) {
                 val storedDtc = readDtc("03", "43")
                 val pendingDtc = readDtc("07", "47")
                 val freezeFrame = readFreezeFrame(activePids)
-
                 val staticSensors = JSONObject()
                 for (def in activePids) {
                     readPid(def)?.let { staticSensors.put(def.name, fmt(it)) }
@@ -114,10 +135,6 @@ class Elm327Engine(private val device: BluetoothDevice) {
                         "supported_crank_pids",
                         JSONArray(activePids.filter { it.pid in ObdCatalog.crankPidIds }.map { it.name })
                     )
-                    .put(
-                        "cam_signal_note",
-                        "Стандартный OBD-II (режим 01) не передаёт импульсы ДПРВ; контроль ведётся по DTC P0340-P0349/P0016-P0019 и OEM DID при наличии"
-                    )
                     .put("dtc_stored", JSONArray(storedDtc))
                     .put("dtc_pending", JSONArray(pendingDtc))
                     .put("freeze_frame", freezeFrame)
@@ -126,7 +143,6 @@ class Elm327Engine(private val device: BluetoothDevice) {
                 runCatching { socket?.close() }
             }
         }
-
     @SuppressLint("MissingPermission")
     suspend fun scanCranking(durationSec: Int = 5): JSONObject =
         withContext(Dispatchers.IO) {
@@ -141,7 +157,6 @@ class Elm327Engine(private val device: BluetoothDevice) {
                 val metrics = recordWindow(crankPids, durationSec)
                 val camOem = readOemCamDids()
                 val batteryAfter = sendCmd("ATRV")
-
                 val storedAfter = readDtc("03", "43")
                 val pendingAfter = readDtc("07", "47")
                 val camCrankDtc = (storedAfter + pendingAfter)
@@ -175,33 +190,23 @@ class Elm327Engine(private val device: BluetoothDevice) {
     private suspend fun recordWindow(activePids: List<PidDef>, durationSec: Int): JSONArray {
         val buckets = activePids.associate { it.name to mutableListOf<Double>() }
         val deadline = System.currentTimeMillis() + durationSec * 1000L
-
         while (System.currentTimeMillis() < deadline) {
             for (def in activePids) {
-                val value = readPid(def)
-                if (value != null) {
-                    buckets.getValue(def.name).add(value)
-                }
+                readPid(def)?.let { buckets.getValue(def.name).add(it) }
             }
             delay(15)
         }
-
         val metrics = JSONArray()
         for (def in activePids) {
             val vals = buckets.getValue(def.name)
             if (vals.isEmpty()) continue
             val min = vals.min()
             val max = vals.max()
-            val avg = vals.average()
             metrics.put(
                 JSONObject()
-                    .put("pid", def.name)
-                    .put("unit", def.unit)
-                    .put("n", vals.size)
-                    .put("min", fmt(min))
-                    .put("max", fmt(max))
-                    .put("avg", fmt(avg))
-                    .put("span", fmt(max - min))
+                    .put("pid", def.name).put("unit", def.unit).put("n", vals.size)
+                    .put("min", fmt(min)).put("max", fmt(max))
+                    .put("avg", fmt(vals.average())).put("span", fmt(max - min))
             )
         }
         return metrics
@@ -211,9 +216,7 @@ class Elm327Engine(private val device: BluetoothDevice) {
         val out = JSONObject()
         for (did in ObdCatalog.oemCamDids) {
             val raw = sendCmd(did.cmd, 800L).replace(" ", "")
-            if (raw.contains("NODATA") || raw.startsWith("7F") || !raw.contains(did.expectedPrefix)) {
-                continue
-            }
+            if (raw.contains("NODATA") || raw.startsWith("7F") || !raw.contains(did.expectedPrefix)) continue
             out.put(did.name, raw.substringAfter(did.expectedPrefix))
         }
         return out
@@ -232,16 +235,10 @@ class Elm327Engine(private val device: BluetoothDevice) {
                         if (n <= 0) break
                         sb.append(String(buf, 0, n, Charsets.US_ASCII))
                         if (sb.contains('>')) break
-                    } else {
-                        delay(15)
-                    }
+                    } else delay(15)
                 }
-                sb.toString()
-                    .replace(">", "")
-                    .replace("\r", "")
-                    .replace("\n", "")
-                    .trim()
-                    .uppercase(Locale.US)
+                sb.toString().replace(">", "").replace("\r", "").replace("\n", "")
+                    .trim().uppercase(Locale.US)
             }
         }.orEmpty()
 
@@ -253,12 +250,9 @@ class Elm327Engine(private val device: BluetoothDevice) {
             val raw = sendCmd(cmd).replace(" ", "")
             val idx = raw.indexOf(prefix)
             if (idx == -1) continue
-            val hex = raw.substring(idx + prefix.length).take(8)
-            val mask = hex.toLongOrNull(16) ?: continue
+            val mask = raw.substring(idx + prefix.length).take(8).toLongOrNull(16) ?: continue
             for (bit in 0 until 32) {
-                if ((mask and (1L shl (31 - bit))) != 0L) {
-                    result.add(base + bit + 1)
-                }
+                if ((mask and (1L shl (31 - bit))) != 0L) result.add(base + bit + 1)
             }
         }
         return result
@@ -269,24 +263,18 @@ class Elm327Engine(private val device: BluetoothDevice) {
         val dtcRaw = sendCmd("0202001", 1200L).replace(" ", "")
         val dtcIdx = dtcRaw.indexOf("420200")
         if (dtcIdx != -1) {
-            val codeHex = dtcRaw.substring(dtcIdx + 6).take(4)
-            decodeDtcChunk(codeHex)?.let { frame.put("dtc", it) }
+            decodeDtcChunk(dtcRaw.substring(dtcIdx + 6).take(4))?.let { frame.put("dtc", it) }
         }
-
         for (def in candidates) {
             val cmd = String.format(Locale.US, "02%02X001", def.pid)
             val prefix = String.format(Locale.US, "42%02X00", def.pid)
             val raw = sendCmd(cmd, 1000L).replace(" ", "")
             val idx = raw.indexOf(prefix)
             if (idx == -1) continue
-            val bytes = raw.substring(idx + prefix.length)
-                .chunked(2)
-                .filter { it.length == 2 }
-                .mapNotNull { it.toIntOrNull(16) }
+            val bytes = raw.substring(idx + prefix.length).chunked(2)
+                .filter { it.length == 2 }.mapNotNull { it.toIntOrNull(16) }
             if (bytes.isNotEmpty()) {
-                runCatching { def.parse(bytes) }.getOrNull()?.let {
-                    frame.put(def.name, fmt(it))
-                }
+                runCatching { def.parse(bytes) }.getOrNull()?.let { frame.put(def.name, fmt(it)) }
             }
         }
         return frame
@@ -298,29 +286,22 @@ class Elm327Engine(private val device: BluetoothDevice) {
         val raw = sendCmd(cmd, 1200L).replace(" ", "")
         val idx = raw.indexOf(prefix)
         if (idx == -1) return null
-        val bytes = raw.substring(idx + prefix.length)
-            .chunked(2)
-            .filter { it.length == 2 }
-            .mapNotNull { it.toIntOrNull(16) }
+        val bytes = raw.substring(idx + prefix.length).chunked(2)
+            .filter { it.length == 2 }.mapNotNull { it.toIntOrNull(16) }
         return if (bytes.isEmpty()) null else runCatching { def.parse(bytes) }.getOrNull()
     }
 
     private suspend fun readDtc(modeCmd: String, header: String): List<String> {
         val raw = sendCmd(modeCmd).replace(" ", "")
         if (raw.contains("NODATA") || !raw.contains(header)) return emptyList()
-        val payload = raw.substringAfter(header)
-        return payload.chunked(4)
-            .mapNotNull { decodeDtcChunk(it) }
-            .distinct()
+        return raw.substringAfter(header).chunked(4).mapNotNull { decodeDtcChunk(it) }.distinct()
     }
 
     private fun decodeDtcChunk(chunk: String): String? {
         if (chunk.length != 4 || chunk == "0000") return null
         val prefixes = arrayOf("P", "C", "B", "U")
         val first = chunk[0].digitToIntOrNull(16) ?: return null
-        val letter = prefixes[(first shr 2) and 0x03]
-        val d1 = first and 0x03
-        return "$letter$d1${chunk.substring(1)}"
+        return "${prefixes[(first shr 2) and 0x03]}${first and 0x03}${chunk.substring(1)}"
     }
 
     private fun fmt(v: Double): Double = String.format(Locale.US, "%.2f", v).toDouble()
