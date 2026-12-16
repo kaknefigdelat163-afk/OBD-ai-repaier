@@ -34,7 +34,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.launch
@@ -61,7 +60,6 @@ private fun ScannerScreen() {
     var selectedAddress by remember { mutableStateOf(prefs.getString("last_bt_addr", null)) }
     var carInfo by remember { mutableStateOf(prefs.getString("car_info", "") ?: "") }
     var symptom by remember { mutableStateOf(prefs.getString("symptom", "") ?: "") }
-    var apiKey by remember { mutableStateOf(prefs.getString("api_key", "") ?: "") }
     var output by remember { mutableStateOf("Спарь ELM327 в настройках Bluetooth и нажми «Обновить список».") }
     var rawJson by remember { mutableStateOf("") }
     var showLog by remember { mutableStateOf(false) }
@@ -173,17 +171,6 @@ private fun ScannerScreen() {
             modifier = Modifier.fillMaxWidth()
         )
 
-        OutlinedTextField(
-            value = apiKey,
-            onValueChange = {
-                apiKey = it
-                prefs.edit().putString("api_key", it).apply()
-            },
-            label = { Text("DeepSeek API Key") },
-            visualTransformation = PasswordVisualTransformation(),
-            modifier = Modifier.fillMaxWidth()
-        )
-
         Button(
             enabled = !busy && selected != null,
             onClick = {
@@ -195,29 +182,26 @@ private fun ScannerScreen() {
                 scope.launch {
                     runCatching {
                         val snap = Elm327Engine(dev).scanSnapshot(carInfo.ifBlank { "не указано" })
-                        val formattedJson = snap.toString(2)
-                        val text = if (apiKey.isBlank()) {
-                            "Снимок снят. Добавь API-ключ для разбора ИИ или нажми «Посмотреть лог»."
+                        rawJson = snap.toString(2)
+                        AiClient.analyze(
+                            symptom.ifBlank { "общая проверка" },
+                            snap
+                        )
+                    }.onSuccess { advice ->
+                        output = advice
+                    }.onFailure { err ->
+                        output = if (rawJson.isNotEmpty()) {
+                            "Снимок снят, но сервер анализа недоступен (${err.message}). Нажми «Посмотреть лог»."
                         } else {
-                            AiClient.analyze(
-                                apiKey.trim(),
-                                symptom.ifBlank { "общая проверка" },
-                                snap
-                            )
+                            "Ошибка: ${err.message}"
                         }
-                        text to formattedJson
-                    }.onSuccess { (text, json) ->
-                        output = text
-                        rawJson = json
-                    }.onFailure {
-                        output = "Ошибка: ${it.message}"
                     }
                     busy = false
                 }
             },
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text(if (busy) "Идёт опрос..." else "Снять снимок и разобрать с ИИ")
+            Text(if (busy) "Идёт диагностика..." else "Проверить автомобиль")
         }
 
         Text(output, style = MaterialTheme.typography.bodyMedium)
