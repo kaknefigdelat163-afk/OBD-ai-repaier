@@ -65,6 +65,7 @@ class Elm327Engine(private val device: BluetoothDevice) {
 
                 val storedDtc = readDtc("03", "43")
                 val pendingDtc = readDtc("07", "47")
+                val freezeFrame = readFreezeFrame(activePids)
 
                 val buckets = activePids.associate { it.name to mutableListOf<Double>() }
                 val deadline = System.currentTimeMillis() + durationSec * 1000L
@@ -104,6 +105,7 @@ class Elm327Engine(private val device: BluetoothDevice) {
                     .put("window_sec", durationSec)
                     .put("dtc_stored", JSONArray(storedDtc))
                     .put("dtc_pending", JSONArray(pendingDtc))
+                    .put("freeze_frame", freezeFrame)
                     .put("metrics", metrics)
             } finally {
                 runCatching { socket?.close() }
@@ -155,6 +157,34 @@ class Elm327Engine(private val device: BluetoothDevice) {
         return result
     }
 
+    private suspend fun readFreezeFrame(candidates: List<PidDef>): JSONObject {
+        val frame = JSONObject()
+        val dtcRaw = sendCmd("0202001", 1200L).replace(" ", "")
+        val dtcIdx = dtcRaw.indexOf("420200")
+        if (dtcIdx != -1) {
+            val codeHex = dtcRaw.substring(dtcIdx + 6).take(4)
+            decodeDtcChunk(codeHex)?.let { frame.put("dtc", it) }
+        }
+
+        for (def in candidates) {
+            val cmd = String.format(Locale.US, "02%02X001", def.pid)
+            val prefix = String.format(Locale.US, "42%02X00", def.pid)
+            val raw = sendCmd(cmd, 1000L).replace(" ", "")
+            val idx = raw.indexOf(prefix)
+            if (idx == -1) continue
+            val bytes = raw.substring(idx + prefix.length)
+                .chunked(2)
+                .filter { it.length == 2 }
+                .mapNotNull { it.toIntOrNull(16) }
+            if (bytes.isNotEmpty()) {
+                runCatching { def.parse(bytes) }.getOrNull()?.let {
+                    frame.put(def.name, fmt(it))
+                }
+            }
+        }
+        return frame
+    }
+
     private suspend fun readPid(def: PidDef): Double? {
         val cmd = String.format(Locale.US, "01%02X1", def.pid)
         val prefix = String.format(Locale.US, "41%02X", def.pid)
@@ -172,16 +202,18 @@ class Elm327Engine(private val device: BluetoothDevice) {
         val raw = sendCmd(modeCmd).replace(" ", "")
         if (raw.contains("NODATA") || !raw.contains(header)) return emptyList()
         val payload = raw.substringAfter(header)
-        val prefixes = arrayOf("P", "C", "B", "U")
         return payload.chunked(4)
-            .filter { it.length == 4 && it != "0000" }
-            .mapNotNull { chunk ->
-                val first = chunk[0].digitToIntOrNull(16) ?: return@mapNotNull null
-                val letter = prefixes[(first shr 2) and 0x03]
-                val d1 = first and 0x03
-                "$letter$d1${chunk.substring(1)}"
-            }
+            .mapNotNull { decodeDtcChunk(it) }
             .distinct()
+    }
+
+    private fun decodeDtcChunk(chunk: String): String? {
+        if (chunk.length != 4 || chunk == "0000") return null
+        val prefixes = arrayOf("P", "C", "B", "U")
+        val first = chunk[0].digitToIntOrNull(16) ?: return null
+        val letter = prefixes[(first shr 2) and 0x03]
+        val d1 = first and 0x03
+        return "$letter$d1${chunk.substring(1)}"
     }
 
     private fun fmt(v: Double): Double = String.format(Locale.US, "%.2f", v).toDouble()
