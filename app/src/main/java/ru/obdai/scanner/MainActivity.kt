@@ -13,10 +13,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -32,6 +33,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -56,19 +58,41 @@ private fun ScannerScreen() {
     val prefs = remember { context.getSharedPreferences("obd_ai", 0) }
 
     var devices by remember { mutableStateOf<List<BluetoothDevice>>(emptyList()) }
-    var selected by remember { mutableStateOf<BluetoothDevice?>(null) }
-    var carInfo by remember { mutableStateOf("") }
-    var symptom by remember { mutableStateOf("") }
+    var selectedAddress by remember { mutableStateOf(prefs.getString("last_bt_addr", null)) }
+    var carInfo by remember { mutableStateOf(prefs.getString("car_info", "") ?: "") }
+    var symptom by remember { mutableStateOf(prefs.getString("symptom", "") ?: "") }
     var apiKey by remember { mutableStateOf(prefs.getString("api_key", "") ?: "") }
     var output by remember { mutableStateOf("Спарь ELM327 в настройках Bluetooth и нажми «Обновить список».") }
+    var rawJson by remember { mutableStateOf("") }
+    var showLog by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
+
+    val selected = devices.firstOrNull { it.address == selectedAddress }
+
+    fun pickDefault(bonded: List<BluetoothDevice>): BluetoothDevice? {
+        bonded.firstOrNull { it.address == selectedAddress }?.let { return it }
+        val obdHints = listOf("OBD", "ELM", "VLINK", "VGATE", "SCAN")
+        return bonded.firstOrNull { dev ->
+            val upper = (dev.name ?: "").uppercase()
+            obdHints.any { upper.contains(it) }
+        } ?: bonded.firstOrNull()
+    }
 
     fun loadPaired() {
         val mgr = context.getSystemService(BluetoothManager::class.java)
-        val bonded = mgr?.adapter?.bondedDevices?.toList().orEmpty()
+        val bonded = mgr?.adapter?.bondedDevices
+            ?.toList()
+            .orEmpty()
+            .sortedBy { it.name ?: it.address }
         devices = bonded
-        if (selected == null) selected = bonded.firstOrNull()
-        output = if (bonded.isEmpty()) "Спаренные Bluetooth-устройства не найдены." else "Выбран: ${selected?.name}"
+        val chosen = pickDefault(bonded)
+        selectedAddress = chosen?.address
+        if (chosen != null) {
+            prefs.edit().putString("last_bt_addr", chosen.address).apply()
+            output = "Выбран: ${chosen.name ?: chosen.address}"
+        } else {
+            output = "Спаренные Bluetooth-устройства не найдены."
+        }
     }
 
     val permLauncher = rememberLauncherForActivityResult(
@@ -80,6 +104,8 @@ private fun ScannerScreen() {
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -99,10 +125,29 @@ private fun ScannerScreen() {
         }
 
         if (devices.isNotEmpty()) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                devices.take(3).forEach { dev ->
-                    OutlinedButton(onClick = { selected = dev }) {
-                        Text(dev.name ?: dev.address)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                devices.forEach { dev ->
+                    val label = dev.name ?: dev.address
+                    val isSelected = dev.address == selectedAddress
+                    val selectAction = {
+                        selectedAddress = dev.address
+                        prefs.edit().putString("last_bt_addr", dev.address).apply()
+                        output = "Выбран: $label (${dev.address})"
+                    }
+                    if (isSelected) {
+                        Button(
+                            onClick = selectAction,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("✓ $label")
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = selectAction,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(label)
+                        }
                     }
                 }
             }
@@ -110,14 +155,20 @@ private fun ScannerScreen() {
 
         OutlinedTextField(
             value = carInfo,
-            onValueChange = { carInfo = it },
+            onValueChange = {
+                carInfo = it
+                prefs.edit().putString("car_info", it).apply()
+            },
             label = { Text("Авто (марка, год, мотор, топливо)") },
             modifier = Modifier.fillMaxWidth()
         )
 
         OutlinedTextField(
             value = symptom,
-            onValueChange = { symptom = it },
+            onValueChange = {
+                symptom = it
+                prefs.edit().putString("symptom", it).apply()
+            },
             label = { Text("Что беспокоит") },
             modifier = Modifier.fillMaxWidth()
         )
@@ -138,22 +189,26 @@ private fun ScannerScreen() {
             onClick = {
                 val dev = selected ?: return@Button
                 busy = true
-                output = "Подключаюсь к ${dev.name} и снимаю 15 секунд параметров..."
+                rawJson = ""
+                showLog = false
+                output = "Подключаюсь к ${dev.name ?: dev.address} и снимаю 15 секунд параметров..."
                 scope.launch {
                     runCatching {
                         val snap = Elm327Engine(dev).scanSnapshot(carInfo.ifBlank { "не указано" })
-                        if (apiKey.isBlank()) {
-                            "Снимок снят (добавь API-ключ для разбора ИИ):\n$snap"
+                        val formattedJson = snap.toString(2)
+                        val text = if (apiKey.isBlank()) {
+                            "Снимок снят. Добавь API-ключ для разбора ИИ или нажми «Посмотреть лог»."
                         } else {
-                            val advice = AiClient.analyze(
+                            AiClient.analyze(
                                 apiKey.trim(),
                                 symptom.ifBlank { "общая проверка" },
                                 snap
                             )
-                            "$advice\n\n---\nJSON:\n$snap"
                         }
-                    }.onSuccess {
-                        output = it
+                        text to formattedJson
+                    }.onSuccess { (text, json) ->
+                        output = text
+                        rawJson = json
                     }.onFailure {
                         output = "Ошибка: ${it.message}"
                     }
@@ -166,5 +221,21 @@ private fun ScannerScreen() {
         }
 
         Text(output, style = MaterialTheme.typography.bodyMedium)
+
+        if (rawJson.isNotEmpty()) {
+            OutlinedButton(
+                onClick = { showLog = !showLog },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(if (showLog) "Скрыть лог" else "Посмотреть лог")
+            }
+
+            if (showLog) {
+                Text(
+                    text = rawJson,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+                )
+            }
+        }
     }
 }
