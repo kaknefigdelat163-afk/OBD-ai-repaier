@@ -21,6 +21,12 @@ data class PidDef(
     val parse: (List<Int>) -> Double
 )
 
+data class OemDidDef(
+    val name: String,
+    val cmd: String,
+    val expectedPrefix: String
+)
+
 object ObdCatalog {
     val core = listOf(
         PidDef(0x04, "load", "%") { b -> b[0] * 100.0 / 255.0 },
@@ -39,6 +45,15 @@ object ObdCatalog {
         PidDef(0x2F, "fuel_lvl", "%") { b -> b[0] * 100.0 / 255.0 },
         PidDef(0x33, "baro", "kPa") { b -> b[0].toDouble() }
     )
+
+    val crankPidIds = setOf(0x0C, 0x23, 0x0A, 0x11)
+
+    val oemCamDids: List<OemDidDef> = emptyList()
+
+    fun isCamOrCrankDtc(code: String): Boolean {
+        val prefixes = listOf("P0016", "P0017", "P0018", "P0019", "P033", "P034", "P036", "P039")
+        return prefixes.any { code.startsWith(it) }
+    }
 }
 
 class Elm327Engine(private val device: BluetoothDevice) {
@@ -51,56 +66,18 @@ class Elm327Engine(private val device: BluetoothDevice) {
     suspend fun scanSnapshot(carInfo: String, durationSec: Int = 15): JSONObject =
         withContext(Dispatchers.IO) {
             try {
-                val s = device.createRfcommSocketToServiceRecord(sppUuid)
-                s.connect()
-                socket = s
-                input = s.inputStream
-                output = s.outputStream
-
-                listOf("ATZ", "ATE0", "ATL0", "ATS0", "ATH0", "ATSP0").forEach { sendCmd(it) }
-
+                openAndInit()
                 val battery = sendCmd("ATRV")
                 val supported = discoverSupportedPids()
                 val activePids = ObdCatalog.core.filter { supported.isEmpty() || it.pid in supported }
-
                 val storedDtc = readDtc("03", "43")
                 val pendingDtc = readDtc("07", "47")
                 val freezeFrame = readFreezeFrame(activePids)
-
-                val buckets = activePids.associate { it.name to mutableListOf<Double>() }
-                val deadline = System.currentTimeMillis() + durationSec * 1000L
-
-                while (System.currentTimeMillis() < deadline) {
-                    for (def in activePids) {
-                        val value = readPid(def)
-                        if (value != null) {
-                            buckets.getValue(def.name).add(value)
-                        }
-                    }
-                    delay(20)
-                }
-
-                val metrics = JSONArray()
-                for (def in activePids) {
-                    val vals = buckets.getValue(def.name)
-                    if (vals.isEmpty()) continue
-                    val min = vals.min()
-                    val max = vals.max()
-                    val avg = vals.average()
-                    metrics.put(
-                        JSONObject()
-                            .put("pid", def.name)
-                            .put("unit", def.unit)
-                            .put("n", vals.size)
-                            .put("min", fmt(min))
-                            .put("max", fmt(max))
-                            .put("avg", fmt(avg))
-                            .put("span", fmt(max - min))
-                    )
-                }
+                val metrics = recordWindow(activePids, durationSec)
 
                 JSONObject()
                     .put("car", carInfo)
+                    .put("mode", "running")
                     .put("battery", battery)
                     .put("window_sec", durationSec)
                     .put("dtc_stored", JSONArray(storedDtc))
@@ -111,6 +88,136 @@ class Elm327Engine(private val device: BluetoothDevice) {
                 runCatching { socket?.close() }
             }
         }
+
+    @SuppressLint("MissingPermission")
+    suspend fun scanIgnitionOnly(carInfo: String): JSONObject =
+        withContext(Dispatchers.IO) {
+            try {
+                openAndInit()
+                val battery = sendCmd("ATRV")
+                val supported = discoverSupportedPids()
+                val activePids = ObdCatalog.core.filter { supported.isEmpty() || it.pid in supported }
+                val storedDtc = readDtc("03", "43")
+                val pendingDtc = readDtc("07", "47")
+                val freezeFrame = readFreezeFrame(activePids)
+
+                val staticSensors = JSONObject()
+                for (def in activePids) {
+                    readPid(def)?.let { staticSensors.put(def.name, fmt(it)) }
+                }
+
+                JSONObject()
+                    .put("car", carInfo)
+                    .put("mode", "no_start_ignition")
+                    .put("battery_key_on", battery)
+                    .put(
+                        "supported_crank_pids",
+                        JSONArray(activePids.filter { it.pid in ObdCatalog.crankPidIds }.map { it.name })
+                    )
+                    .put(
+                        "cam_signal_note",
+                        "Стандартный OBD-II (режим 01) не передаёт импульсы ДПРВ; контроль ведётся по DTC P0340-P0349/P0016-P0019 и OEM DID при наличии"
+                    )
+                    .put("dtc_stored", JSONArray(storedDtc))
+                    .put("dtc_pending", JSONArray(pendingDtc))
+                    .put("freeze_frame", freezeFrame)
+                    .put("sensors_key_on", staticSensors)
+            } finally {
+                runCatching { socket?.close() }
+            }
+        }
+
+    @SuppressLint("MissingPermission")
+    suspend fun scanCranking(durationSec: Int = 5): JSONObject =
+        withContext(Dispatchers.IO) {
+            try {
+                openAndInit()
+                val batteryBefore = sendCmd("ATRV")
+                val supported = discoverSupportedPids()
+                val crankPids = ObdCatalog.core.filter {
+                    it.pid in ObdCatalog.crankPidIds && (supported.isEmpty() || it.pid in supported)
+                }.ifEmpty { ObdCatalog.core.filter { it.pid == 0x0C } }
+
+                val metrics = recordWindow(crankPids, durationSec)
+                val camOem = readOemCamDids()
+                val batteryAfter = sendCmd("ATRV")
+
+                val storedAfter = readDtc("03", "43")
+                val pendingAfter = readDtc("07", "47")
+                val camCrankDtc = (storedAfter + pendingAfter)
+                    .distinct()
+                    .filter { ObdCatalog.isCamOrCrankDtc(it) }
+
+                JSONObject()
+                    .put("window_sec", durationSec)
+                    .put("battery_before", batteryBefore)
+                    .put("battery_after", batteryAfter)
+                    .put("metrics", metrics)
+                    .put("cam_oem_raw", camOem)
+                    .put("dtc_stored_after", JSONArray(storedAfter))
+                    .put("dtc_pending_after", JSONArray(pendingAfter))
+                    .put("cam_crank_dtc_after", JSONArray(camCrankDtc))
+            } finally {
+                runCatching { socket?.close() }
+            }
+        }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun openAndInit() {
+        val s = device.createRfcommSocketToServiceRecord(sppUuid)
+        s.connect()
+        socket = s
+        input = s.inputStream
+        output = s.outputStream
+        listOf("ATZ", "ATE0", "ATL0", "ATS0", "ATH0", "ATSP0").forEach { sendCmd(it) }
+    }
+
+    private suspend fun recordWindow(activePids: List<PidDef>, durationSec: Int): JSONArray {
+        val buckets = activePids.associate { it.name to mutableListOf<Double>() }
+        val deadline = System.currentTimeMillis() + durationSec * 1000L
+
+        while (System.currentTimeMillis() < deadline) {
+            for (def in activePids) {
+                val value = readPid(def)
+                if (value != null) {
+                    buckets.getValue(def.name).add(value)
+                }
+            }
+            delay(15)
+        }
+
+        val metrics = JSONArray()
+        for (def in activePids) {
+            val vals = buckets.getValue(def.name)
+            if (vals.isEmpty()) continue
+            val min = vals.min()
+            val max = vals.max()
+            val avg = vals.average()
+            metrics.put(
+                JSONObject()
+                    .put("pid", def.name)
+                    .put("unit", def.unit)
+                    .put("n", vals.size)
+                    .put("min", fmt(min))
+                    .put("max", fmt(max))
+                    .put("avg", fmt(avg))
+                    .put("span", fmt(max - min))
+            )
+        }
+        return metrics
+    }
+
+    private suspend fun readOemCamDids(): JSONObject {
+        val out = JSONObject()
+        for (did in ObdCatalog.oemCamDids) {
+            val raw = sendCmd(did.cmd, 800L).replace(" ", "")
+            if (raw.contains("NODATA") || raw.startsWith("7F") || !raw.contains(did.expectedPrefix)) {
+                continue
+            }
+            out.put(did.name, raw.substringAfter(did.expectedPrefix))
+        }
+        return out
+    }
 
     private suspend fun sendCmd(cmd: String, timeoutMs: Long = 2000L): String =
         withTimeoutOrNull(timeoutMs) {
