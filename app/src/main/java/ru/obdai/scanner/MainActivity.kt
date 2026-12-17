@@ -13,6 +13,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -30,6 +31,14 @@ import androidx.core.content.ContextCompat
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+
+private val CONDITION_TAGS = listOf(
+    "На холодную",
+    "На горячую",
+    "Под нагрузкой",
+    "После заправки",
+    "После ремонта/ТО"
+)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -51,6 +60,7 @@ private fun ScannerScreen() {
     var selectedAddress by remember { mutableStateOf(prefs.getString("last_bt_addr", null)) }
     var devicesExpanded by remember { mutableStateOf(false) }
     var noStartMode by remember { mutableStateOf(false) }
+    var selectedTags by remember { mutableStateOf<Set<String>>(emptySet()) }
     var ignitionSnap by remember { mutableStateOf<JSONObject?>(null) }
     var lastSnap by remember { mutableStateOf<JSONObject?>(null) }
     var carInfo by remember { mutableStateOf(prefs.getString("car_info", "") ?: "") }
@@ -63,10 +73,15 @@ private fun ScannerScreen() {
     var busy by remember { mutableStateOf(false) }
     val selected = devices.firstOrNull { it.address == selectedAddress }
     val inputsLocked = steps.isNotEmpty() || busy
+    val lowerSymptom = symptom.lowercase()
+    val focusLoad = "Под нагрузкой" in selectedTags ||
+        listOf("разгон", "тяг", "обгон", "горк", "на ходу").any { it in lowerSymptom }
     fun resetSession() {
-        steps = emptyList(); historyJson = JSONArray()
+        steps = emptyList(); historyJson = JSONArray(); selectedTags = emptySet()
         lastSnap = null; ignitionSnap = null; rawJson = ""; showLog = false; statusText = ""
     }
+    fun buildSymptomPrefix(): String =
+        if (selectedTags.isEmpty()) "" else "[Условия: " + selectedTags.joinToString(", ") + "] "
     fun loadPaired() {
         val bonded = context.getSystemService(BluetoothManager::class.java)
             ?.adapter?.bondedDevices?.toList().orEmpty().sortedBy { it.name ?: it.address }
@@ -90,8 +105,9 @@ private fun ScannerScreen() {
     }
     fun sendToAi(label: String, note: String, fallback: String, snap: JSONObject) {
         lastSnap = snap
+        val fullQuery = buildSymptomPrefix() + note + symptom.ifBlank { fallback }
         scope.launch {
-            runCatching { AiClient.analyze(note + symptom.ifBlank { fallback }, snap, historyJson) }
+            runCatching { AiClient.analyze(fullQuery, snap, historyJson) }
                 .onSuccess { res ->
                     val num = steps.size + 1
                     steps = steps + SessionStep(num, label, res)
@@ -122,7 +138,7 @@ private fun ScannerScreen() {
             Row {
                 TextButton(enabled = !busy, onClick = {
                     busy = true; showLog = false
-                    val snap = buildDemoSnapshot(carInfo, 15)
+                    val snap = buildDemoSnapshot(carInfo, if (focusLoad) 20 else 15)
                     rawJson = snap.toString(2); statusText = "Анализирую демо-снимок..."
                     sendToAi("Демо-проверка", "", "раз в неделю P0093", snap)
                 }) { Text("Демо") }
@@ -168,6 +184,21 @@ private fun ScannerScreen() {
                     shape = FieldRadius, colors = remDocFieldColors(), minLines = 3, maxLines = 6, modifier = Modifier.fillMaxWidth()
                 )
                 Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    CONDITION_TAGS.forEach { tag ->
+                        FilterChip(
+                            selected = tag in selectedTags,
+                            enabled = !inputsLocked,
+                            onClick = {
+                                selectedTags = if (tag in selectedTags) selectedTags - tag else selectedTags + tag
+                            },
+                            label = { Text(tag) }
+                        )
+                    }
+                }
+                Row(
                     Modifier.fillMaxWidth().clickable(enabled = !inputsLocked) { noStartMode = !noStartMode; ignitionSnap = null },
                     Arrangement.SpaceBetween, Alignment.CenterVertically
                 ) {
@@ -177,6 +208,11 @@ private fun ScannerScreen() {
                 if (noStartMode) {
                     Text(
                         "Сначала включи зажигание без прокрутки стартера. Если стартер крутит, следующим шагом программа попросит покрутить 5 секунд.",
+                        style = MaterialTheme.typography.bodySmall, color = RemDocColors.Muted
+                    )
+                } else if (focusLoad) {
+                    Text(
+                        "Запись пойдёт 20 секунд по ключевым датчикам нагрузки: при возможности сделай плавный разгон или держи ровные 2500 об/мин.",
                         style = MaterialTheme.typography.bodySmall, color = RemDocColors.Muted
                     )
                 }
@@ -214,11 +250,12 @@ private fun ScannerScreen() {
                 }, modifier = Modifier.fillMaxWidth()) { Text("Стартер не крутит — разобрать") }
             }
         } else {
+            val dur = if (focusLoad) 20 else 15
             Button(enabled = !busy && selected != null, shape = FieldRadius, onClick = {
                 val dev = selected ?: return@Button
-                busy = true; rawJson = ""; showLog = false; statusText = "Снимаю параметры (15 сек)..."
+                busy = true; rawJson = ""; showLog = false; statusText = "Снимаю параметры ($dur сек)..."
                 scope.launch {
-                    runCatching { Elm327Engine(dev).scanSnapshot(carInfo.ifBlank { "не указано" }, 15) }
+                    runCatching { Elm327Engine(dev).scanSnapshot(carInfo.ifBlank { "не указано" }, dur, focusLoad) }
                         .onSuccess { rawJson = it.toString(2); sendToAi("Первичная проверка", "", "общая проверка", it) }
                         .onFailure { statusText = "Ошибка: ${it.message}"; busy = false }
                 }
@@ -260,7 +297,11 @@ private fun ScannerScreen() {
             }
             if (showLog) {
                 Card(shape = CardRadius, colors = remDocCardColors(), modifier = Modifier.fillMaxWidth()) {
-                    Text(rawJson, Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace))
+                    Text(
+                        rawJson,
+                        Modifier.padding(12.dp),
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+                    )
                 }
             }
         }
