@@ -1,5 +1,4 @@
 package ru.obdai.scanner
-
 import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothDevice
@@ -30,25 +29,24 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
-
 private val CONDITION_TAGS = listOf(
     "На холодную", "На горячую", "Под нагрузкой", "После заправки", "После ремонта/ТО"
 )
-
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent { RemDocTheme { ScannerScreen() } }
     }
 }
-
 @SuppressLint("MissingPermission")
 @Composable
 private fun ScannerScreen() {
@@ -193,7 +191,11 @@ private fun ScannerScreen() {
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
                             Surface(color = Color.White.copy(alpha = 0.14f), shape = RoundedCornerShape(12.dp)) {
                                 Icon(
                                     painterResource(R.drawable.ic_nav_diag),
@@ -208,7 +210,15 @@ private fun ScannerScreen() {
                             }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            if (activeTab == 0) {
+                            if (activeTab == 0 && steps.isNotEmpty()) {
+                                Surface(
+                                    color = Color.White.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(50),
+                                    modifier = Modifier.clickable(enabled = !busy) { resetSession() }
+                                ) {
+                                    Text("Новая проверка", Modifier.padding(horizontal = 10.dp, vertical = 6.dp), style = MaterialTheme.typography.labelSmall, color = Color.White, maxLines = 1)
+                                }
+                            } else if (activeTab == 0) {
                                 Surface(
                                     color = Color.White.copy(alpha = 0.16f),
                                     shape = RoundedCornerShape(50),
@@ -371,9 +381,6 @@ private fun ScannerScreen() {
                             Text(if (mainTimerSec > 0) "Запись: $mainTimerSec сек" else if (busy) "Идёт проверка..." else "Проверить автомобиль")
                         }
                     }
-                    if (steps.isNotEmpty()) {
-                        TextButton(enabled = !busy, onClick = { resetSession() }, modifier = Modifier.fillMaxWidth()) { Text("Новая проверка") }
-                    }
                     if (busy) {
                         AnalysisProgressCard(active = analyzing, fallbackText = statusText)
                     } else if (statusText.isNotEmpty()) {
@@ -405,9 +412,13 @@ private fun ScannerScreen() {
                         }
                     )
                     if (rawJson.isNotEmpty()) {
-                        TextButton(onClick = { showLog = !showLog }, modifier = Modifier.fillMaxWidth()) {
-                            Text(if (showLog) "Скрыть лог" else "Посмотреть лог")
-                        }
+                        Text(
+                            if (showLog) "Скрыть лог" else "Посмотреть лог",
+                            fontSize = 12.sp,
+                            color = RemDocColors.Muted,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth().clickable { showLog = !showLog }.padding(vertical = 6.dp)
+                        )
                         if (showLog) {
                             Card(shape = CardRadius, colors = remDocCardColors(), modifier = Modifier.fillMaxWidth()) {
                                 Text(rawJson, Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace))
