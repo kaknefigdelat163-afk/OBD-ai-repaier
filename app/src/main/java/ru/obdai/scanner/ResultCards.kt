@@ -78,31 +78,35 @@ fun ResultCards(
                             shape = FieldRadius,
                             onClick = { if (hasAdapter) onRunNextStep(ns) else onRunDemoNextStep(ns) },
                             modifier = Modifier.fillMaxWidth()
-                        ) { Text(if (busy) "Идёт запись..." else ns.buttonText) }
+                        ) { Text(if (busy) "Идёт запись..." else "Запись") }
                     }
-                    if (latest.result.followUpQuestions.isNotEmpty()) {
-                        Text("Уточняющие вопросы", style = MaterialTheme.typography.titleSmall)
-                        latest.result.followUpQuestions.forEachIndexed { idx, q ->
-                            Text("${idx + 1}. $q", style = MaterialTheme.typography.bodySmall)
-                        }
-                        OutlinedTextField(
-                            value = replyDraft,
-                            onValueChange = { replyDraft = it },
-                            enabled = !busy,
-                            placeholder = { Text("Напиши короткий ответ") },
-                            shape = FieldRadius,
-                            colors = remDocFieldColors(),
-                            minLines = 2,
-                            maxLines = 4,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Button(
-                            enabled = !busy && replyDraft.isNotBlank(),
-                            shape = FieldRadius,
-                            onClick = { onSendReply(latest.result.followUpQuestions, replyDraft.trim()) },
-                            modifier = Modifier.fillMaxWidth()
-                        ) { Text("Отправить ответ") }
+                    Text("Дополнить или возразить по версиям", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "Напиши всё, что исключает названные причины: что уже меняли (и сколько раз), " +
+                            "что проверяли на стенде, помогает ли временно снятие/установка детали или сброс.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = RemDocColors.Muted
+                    )
+                    latest.result.followUpQuestions.forEachIndexed { idx, q ->
+                        Text("${idx + 1}. $q", style = MaterialTheme.typography.bodySmall)
                     }
+                    OutlinedTextField(
+                        value = replyDraft,
+                        onValueChange = { replyDraft = it },
+                        enabled = !busy,
+                        placeholder = { Text("Например: фильтр менял 3 раза, клапан третий за год, форсунки со стенда") },
+                        shape = FieldRadius,
+                        colors = remDocFieldColors(),
+                        minLines = 3,
+                        maxLines = 6,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Button(
+                        enabled = !busy && replyDraft.isNotBlank(),
+                        shape = FieldRadius,
+                        onClick = { onSendReply(latest.result.followUpQuestions, replyDraft.trim()) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Отправить дополнение") }
                     if (latest.result.manualChecks.isNotEmpty()) {
                         Text("Что проверить руками", style = MaterialTheme.typography.titleSmall)
                         latest.result.manualChecks.forEachIndexed { idx, line ->
