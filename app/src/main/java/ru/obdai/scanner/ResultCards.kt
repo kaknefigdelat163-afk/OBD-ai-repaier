@@ -8,6 +8,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -29,12 +30,14 @@ fun ResultCards(
     busy: Boolean,
     hasAdapter: Boolean,
     onRunNextStep: (NextStepSpec) -> Unit,
-    onRunDemoNextStep: (NextStepSpec) -> Unit
+    onRunDemoNextStep: (NextStepSpec) -> Unit,
+    onSendReply: (List<String>, String) -> Unit
 ) {
     val latest = steps.lastOrNull() ?: return
     var showSummary by remember(latest.number) { mutableStateOf(false) }
     var showNext by remember(latest.number) { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
+    var replyDraft by remember(latest.number) { mutableStateOf("") }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(
@@ -50,7 +53,9 @@ fun ResultCards(
                     Text(latest.result.summary, style = MaterialTheme.typography.bodyMedium)
                     latest.result.causes.forEach { cause ->
                         Text(cause.title, style = MaterialTheme.typography.titleSmall)
-                        Text(cause.text, style = MaterialTheme.typography.bodySmall, color = RemDocColors.Muted)
+                        if (cause.text.isNotEmpty()) {
+                            Text(cause.text, style = MaterialTheme.typography.bodySmall, color = RemDocColors.Muted)
+                        }
                     }
                 }
             }
@@ -74,6 +79,29 @@ fun ResultCards(
                             onClick = { if (hasAdapter) onRunNextStep(ns) else onRunDemoNextStep(ns) },
                             modifier = Modifier.fillMaxWidth()
                         ) { Text(if (busy) "Идёт запись..." else ns.buttonText) }
+                    }
+                    if (latest.result.followUpQuestions.isNotEmpty()) {
+                        Text("Уточняющие вопросы", style = MaterialTheme.typography.titleSmall)
+                        latest.result.followUpQuestions.forEachIndexed { idx, q ->
+                            Text("${idx + 1}. $q", style = MaterialTheme.typography.bodySmall)
+                        }
+                        OutlinedTextField(
+                            value = replyDraft,
+                            onValueChange = { replyDraft = it },
+                            enabled = !busy,
+                            placeholder = { Text("Напиши короткий ответ") },
+                            shape = FieldRadius,
+                            colors = remDocFieldColors(),
+                            minLines = 2,
+                            maxLines = 4,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Button(
+                            enabled = !busy && replyDraft.isNotBlank(),
+                            shape = FieldRadius,
+                            onClick = { onSendReply(latest.result.followUpQuestions, replyDraft.trim()) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Отправить ответ") }
                     }
                     if (latest.result.manualChecks.isNotEmpty()) {
                         Text("Что проверить руками", style = MaterialTheme.typography.titleSmall)
