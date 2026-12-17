@@ -147,7 +147,7 @@ private fun ScannerScreen() {
     Scaffold(
         containerColor = RemDocColors.Background,
         bottomBar = {
-            NavigationBar(containerColor = RemDocColors.Surface) {
+            NavigationBar(containerColor = androidx.compose.ui.graphics.Color.White) {
                 navItems.forEachIndexed { idx, (label, iconRes) ->
                     NavigationBarItem(
                         selected = activeTab == idx,
