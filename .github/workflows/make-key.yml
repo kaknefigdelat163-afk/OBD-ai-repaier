@@ -1,0 +1,16 @@
+name: Make Keystore
+on: workflow_dispatch
+jobs:
+  gen:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generate keystore
+        run: |
+          keytool -genkeypair -keystore debug.keystore -alias androiddebugkey \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass android -keypass android \
+            -dname "CN=RemDoc,O=RemDoc,C=RU"
+          echo "=== COPY LINE BELOW ==="
+          base64 -w 0 debug.keystore
+          echo ""
+          echo "=== COPY LINE ABOVE ==="
