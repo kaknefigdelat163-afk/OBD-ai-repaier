@@ -17,12 +17,15 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
@@ -30,6 +33,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -76,14 +80,23 @@ private fun ScannerScreen() {
     var showLog by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var analyzing by remember { mutableStateOf(false) }
+    var mainTimerSec by remember { mutableIntStateOf(0) }
+    var crankTimerSec by remember { mutableIntStateOf(0) }
     val selected = devices.firstOrNull { it.address == selectedAddress }
     val inputsLocked = steps.isNotEmpty() || busy
     val lowerSymptom = symptom.lowercase()
     val focusLoad = "Под нагрузкой" in selectedTags ||
         listOf("разгон", "тяг", "обгон", "горк", "на ходу").any { it in lowerSymptom }
+    LaunchedEffect(mainTimerSec) {
+        if (mainTimerSec > 0) { delay(1000); mainTimerSec -= 1 }
+    }
+    LaunchedEffect(crankTimerSec) {
+        if (crankTimerSec > 0) { delay(1000); crankTimerSec -= 1 }
+    }
     fun resetSession() {
         steps = emptyList(); historyJson = JSONArray(); selectedTags = emptySet()
         lastSnap = null; ignitionSnap = null; rawJson = ""; showLog = false; statusText = ""
+        mainTimerSec = 0; crankTimerSec = 0
     }
     fun buildSymptomPrefix(): String =
         if (selectedTags.isEmpty()) "" else "[Условия: " + selectedTags.joinToString(", ") + "] "
@@ -109,6 +122,7 @@ private fun ScannerScreen() {
         if (need) permLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT) else loadPaired()
     }
     fun sendToAi(label: String, note: String, fallback: String, snap: JSONObject) {
+        mainTimerSec = 0; crankTimerSec = 0
         val payload = JSONObject(snap.toString()).apply {
             if (includeErased && erasedArchive.isNotEmpty()) {
                 put("erased_before_scan", JSONArray(erasedArchive))
@@ -144,10 +158,17 @@ private fun ScannerScreen() {
         "Ошибки" to R.drawable.ic_nav_dtc,
         "Ещё" to R.drawable.ic_nav_more
     )
+    val subtitleText = when {
+        analyzing -> "Анализирую снимок..."
+        busy -> "Идёт обмен с адаптером..."
+        steps.isNotEmpty() -> "Шаг ${steps.size} • разбор готов"
+        selected != null -> "Готов к диагностике"
+        else -> "Подключи ELM327 или открой демо"
+    }
     Scaffold(
         containerColor = RemDocColors.Background,
         bottomBar = {
-            NavigationBar(containerColor = androidx.compose.ui.graphics.Color.White) {
+            NavigationBar(containerColor = Color.White) {
                 navItems.forEachIndexed { idx, (label, iconRes) ->
                     NavigationBarItem(
                         selected = activeTab == idx,
@@ -164,39 +185,80 @@ private fun ScannerScreen() {
                 .verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                Text("RemDoc", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-                Row {
-                    if (activeTab == 0) {
-                        TextButton(enabled = !busy, onClick = {
-                            busy = true; showLog = false
-                            val snap = buildDemoSnapshot(carInfo, if (focusLoad) 20 else 15)
-                            rawJson = snap.toString(2); statusText = "Готовлю демо-снимок..."
-                            sendToAi("Демо-проверка", "", "раз в неделю P0093", snap)
-                        }) { Text("Демо") }
-                    }
-                    TextButton(onClick = { showConnectHelp = true }) { Text("?") }
-                }
-            }
-            if (activeTab != 3) {
-                Card(shape = CardRadius, colors = remDocCardColors(), modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(Modifier.size(8.dp).clip(CircleShape).background(if (selected != null) RemDocColors.OkDot else RemDocColors.Muted))
-                                Spacer(Modifier.width(8.dp))
-                                Text(selected?.name ?: "Адаптер не выбран", style = MaterialTheme.typography.bodyMedium)
+            Box(
+                Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Brush.horizontalGradient(listOf(Color(0xFF0F172A), Color(0xFF1E3A8A))))
+                    .padding(14.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Surface(color = Color.White.copy(alpha = 0.14f), shape = RoundedCornerShape(12.dp)) {
+                                Icon(
+                                    painterResource(R.drawable.ic_nav_diag),
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.padding(8.dp).size(20.dp)
+                                )
                             }
-                            TextButton(onClick = { if (devices.isEmpty()) requestDevices() else devicesExpanded = !devicesExpanded }) {
-                                Text(if (selected == null) "Подключить" else "Сменить")
+                            Column {
+                                Text("RemDoc", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = Color.White)
+                                Text(subtitleText, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.78f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
-                        if (devicesExpanded) {
-                            devices.forEach { dev ->
-                                OutlinedButton(onClick = {
-                                    selectedAddress = dev.address; devicesExpanded = false
-                                    prefs.edit().putString("last_bt_addr", dev.address).apply()
-                                }, shape = FieldRadius, modifier = Modifier.fillMaxWidth()) { Text(dev.name ?: dev.address) }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (activeTab == 0) {
+                                Surface(
+                                    color = Color.White.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(50),
+                                    modifier = Modifier.clickable(enabled = !busy) {
+                                        busy = true; showLog = false
+                                        val snap = buildDemoSnapshot(carInfo, if (focusLoad) 20 else 15)
+                                        rawJson = snap.toString(2); statusText = "Готовлю демо-снимок..."
+                                        sendToAi("Демо-проверка", "", "раз в неделю P0093", snap)
+                                    }
+                                ) {
+                                    Text("Демо", Modifier.padding(horizontal = 12.dp, vertical = 6.dp), style = MaterialTheme.typography.labelMedium, color = Color.White)
+                                }
+                            }
+                            Surface(
+                                color = Color.White.copy(alpha = 0.16f),
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier.clickable { showConnectHelp = true }
+                            ) {
+                                Text("?", Modifier.padding(horizontal = 11.dp, vertical = 6.dp), style = MaterialTheme.typography.labelMedium, color = Color.White)
+                            }
+                        }
+                    }
+                    if (activeTab != 3) {
+                        Surface(color = Color.White.copy(alpha = 0.12f), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                        Box(Modifier.size(8.dp).clip(CircleShape).background(if (selected != null) Color(0xFF4ADE80) else Color.White.copy(alpha = 0.45f)))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(selected?.name ?: "Адаптер не выбран", style = MaterialTheme.typography.bodySmall, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    Text(
+                                        if (selected == null) "Подключить" else "Сменить",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Color(0xFF93C5FD),
+                                        modifier = Modifier.clickable {
+                                            if (devices.isEmpty()) requestDevices() else devicesExpanded = !devicesExpanded
+                                        }.padding(start = 10.dp, top = 2.dp, bottom = 2.dp)
+                                    )
+                                }
+                                if (devicesExpanded) {
+                                    devices.forEach { dev ->
+                                        OutlinedButton(onClick = {
+                                            selectedAddress = dev.address; devicesExpanded = false
+                                            prefs.edit().putString("last_bt_addr", dev.address).apply()
+                                        }, shape = FieldRadius, modifier = Modifier.fillMaxWidth()) {
+                                            Text(dev.name ?: dev.address, color = Color.White)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -219,13 +281,19 @@ private fun ScannerScreen() {
                 else -> {
                     Card(shape = CardRadius, colors = remDocCardColors(), modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            OutlinedTextField(
-                                value = carInfo, enabled = !inputsLocked,
-                                onValueChange = { carInfo = it; prefs.edit().putString("car_info", it).apply() },
-                                label = { Text("Автомобиль") },
-                                placeholder = { Text("Марка, модель, год, мотор, топливо, КПП") },
-                                shape = FieldRadius, colors = remDocFieldColors(), singleLine = true, modifier = Modifier.fillMaxWidth()
-                            )
+                            if (inputsLocked && carInfo.isNotBlank()) {
+                                Surface(color = RemDocColors.Background, shape = FieldRadius, modifier = Modifier.fillMaxWidth()) {
+                                    Text(carInfo, Modifier.padding(horizontal = 12.dp, vertical = 10.dp), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                }
+                            } else {
+                                OutlinedTextField(
+                                    value = carInfo, enabled = !inputsLocked,
+                                    onValueChange = { carInfo = it; prefs.edit().putString("car_info", it).apply() },
+                                    label = { Text("Автомобиль") },
+                                    placeholder = { Text("Марка, модель, год, мотор, топливо, КПП") },
+                                    shape = FieldRadius, colors = remDocFieldColors(), singleLine = true, modifier = Modifier.fillMaxWidth()
+                                )
+                            }
                             OutlinedTextField(
                                 value = symptom, enabled = !inputsLocked,
                                 onValueChange = { symptom = it; prefs.edit().putString("symptom", it).apply() },
@@ -233,10 +301,7 @@ private fun ScannerScreen() {
                                 placeholder = { Text("Подробно своими словами: когда началось, условия, ошибки и что уже делали") },
                                 shape = FieldRadius, colors = remDocFieldColors(), minLines = 3, maxLines = 6, modifier = Modifier.fillMaxWidth()
                             )
-                            Row(
-                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
+                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 CONDITION_TAGS.forEach { tag ->
                                     FilterChip(
                                         selected = tag in selectedTags, enabled = !inputsLocked,
@@ -253,15 +318,9 @@ private fun ScannerScreen() {
                                 Switch(checked = noStartMode, enabled = !inputsLocked, onCheckedChange = { noStartMode = it; ignitionSnap = null })
                             }
                             if (noStartMode) {
-                                Text(
-                                    "Сначала включи зажигание без прокрутки стартера. Если стартер крутит, следующим шагом программа попросит покрутить 5 секунд.",
-                                    style = MaterialTheme.typography.bodySmall, color = RemDocColors.Muted
-                                )
+                                Text("Сначала включи зажигание без прокрутки стартера. Если стартер крутит, следующим шагом программа попросит покрутить 5 секунд.", style = MaterialTheme.typography.bodySmall, color = RemDocColors.Muted)
                             } else if (focusLoad) {
-                                Text(
-                                    "Запись пойдёт 20 секунд по ключевым датчикам нагрузки: при возможности сделай плавный разгон или держи ровные 2500 об/мин.",
-                                    style = MaterialTheme.typography.bodySmall, color = RemDocColors.Muted
-                                )
+                                Text("Запись пойдёт 20 секунд по ключевым датчикам нагрузки: при возможности сделай плавный разгон или держи ровные 2500 об/мин.", style = MaterialTheme.typography.bodySmall, color = RemDocColors.Muted)
                             }
                         }
                     }
@@ -280,7 +339,7 @@ private fun ScannerScreen() {
                         ignitionSnap?.let { stage1 ->
                             Button(enabled = !busy && selected != null, shape = FieldRadius, onClick = {
                                 val dev = selected ?: return@Button
-                                busy = true; showLog = false; statusText = "Крути стартером 5 секунд..."
+                                busy = true; crankTimerSec = 5; showLog = false; statusText = "Крути стартером 5 секунд..."
                                 scope.launch {
                                     runCatching {
                                         JSONObject().put("mode", "no_start_full").put("ignition_stage", stage1)
@@ -288,9 +347,11 @@ private fun ScannerScreen() {
                                     }.onSuccess { c ->
                                         rawJson = c.toString(2)
                                         sendToAi("Прокрутка стартером", "[Не заводится, стартер крутит] ", "не запускается", c)
-                                    }.onFailure { statusText = "Ошибка: ${it.message}"; busy = false }
+                                    }.onFailure { crankTimerSec = 0; statusText = "Ошибка: ${it.message}"; busy = false }
                                 }
-                            }, modifier = Modifier.fillMaxWidth().height(50.dp)) { Text("Покрутить стартером 5 сек") }
+                            }, modifier = Modifier.fillMaxWidth().height(50.dp)) {
+                                Text(if (crankTimerSec > 0) "Прокрутка: $crankTimerSec сек" else "Покрутить стартером 5 сек")
+                            }
                             OutlinedButton(enabled = !busy, shape = FieldRadius, onClick = {
                                 busy = true; showLog = false; rawJson = stage1.toString(2); statusText = "Готовлю данные..."
                                 sendToAi("Без прокрутки", "[Не заводится, стартер не крутит] ", "нет прокрутки", stage1)
@@ -300,18 +361,18 @@ private fun ScannerScreen() {
                         val dur = if (focusLoad) 20 else 15
                         Button(enabled = !busy && selected != null, shape = FieldRadius, onClick = {
                             val dev = selected ?: return@Button
-                            busy = true; rawJson = ""; showLog = false; statusText = "Снимаю параметры ($dur сек)..."
+                            busy = true; mainTimerSec = dur; rawJson = ""; showLog = false; statusText = "Снимаю параметры ($dur сек)..."
                             scope.launch {
                                 runCatching { Elm327Engine(dev).scanSnapshot(carInfo.ifBlank { "не указано" }, dur, focusLoad) }
                                     .onSuccess { rawJson = it.toString(2); sendToAi("Первичная проверка", "", "общая проверка", it) }
-                                    .onFailure { statusText = "Ошибка: ${it.message}"; busy = false }
+                                    .onFailure { mainTimerSec = 0; statusText = "Ошибка: ${it.message}"; busy = false }
                             }
-                        }, modifier = Modifier.fillMaxWidth().height(50.dp)) { Text(if (busy) "Идёт проверка..." else "Проверить автомобиль") }
+                        }, modifier = Modifier.fillMaxWidth().height(50.dp)) {
+                            Text(if (mainTimerSec > 0) "Запись: $mainTimerSec сек" else if (busy) "Идёт проверка..." else "Проверить автомобиль")
+                        }
                     }
                     if (steps.isNotEmpty()) {
-                        TextButton(enabled = !busy, onClick = { resetSession() }, modifier = Modifier.fillMaxWidth()) {
-                            Text("Новая проверка")
-                        }
+                        TextButton(enabled = !busy, onClick = { resetSession() }, modifier = Modifier.fillMaxWidth()) { Text("Новая проверка") }
                     }
                     if (busy) {
                         AnalysisProgressCard(active = analyzing, fallbackText = statusText)
@@ -335,14 +396,14 @@ private fun ScannerScreen() {
                             rawJson = snap.toString(2); statusText = "Выполняю шаг: ${ns.buttonText}..."
                             sendToAi(ns.buttonText, "[Шаг: ${ns.buttonText}] ", "уточнение", snap)
                         },
-                                            onSendReply = { questions, answer ->
+                        onSendReply = { questions, answer ->
                             val snap = lastSnap ?: return@ResultCards
                             busy = true; showLog = false; statusText = "Пересматриваю разбор с учётом дополнений..."
                             val qPart = if (questions.isEmpty()) "" else "Вопросы: " + questions.joinToString("; ") + ". "
                             val qa = qPart + "Возражения и дополнения владельца: " + answer
                             sendToAi("Дополнение владельца", "[$qa] ", "уточнение", snap)
                         }
-                                            )
+                    )
                     if (rawJson.isNotEmpty()) {
                         TextButton(onClick = { showLog = !showLog }, modifier = Modifier.fillMaxWidth()) {
                             Text(if (showLog) "Скрыть лог" else "Посмотреть лог")
