@@ -52,6 +52,7 @@ private fun ScannerScreen() {
     var devicesExpanded by remember { mutableStateOf(false) }
     var noStartMode by remember { mutableStateOf(false) }
     var ignitionSnap by remember { mutableStateOf<JSONObject?>(null) }
+    var lastSnap by remember { mutableStateOf<JSONObject?>(null) }
     var carInfo by remember { mutableStateOf(prefs.getString("car_info", "") ?: "") }
     var symptom by remember { mutableStateOf(prefs.getString("symptom", "") ?: "") }
     var statusText by remember { mutableStateOf("") }
@@ -61,7 +62,11 @@ private fun ScannerScreen() {
     var showLog by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     val selected = devices.firstOrNull { it.address == selectedAddress }
-
+    val inputsLocked = steps.isNotEmpty() || busy
+    fun resetSession() {
+        steps = emptyList(); historyJson = JSONArray()
+        lastSnap = null; ignitionSnap = null; rawJson = ""; showLog = false; statusText = ""
+    }
     fun loadPaired() {
         val bonded = context.getSystemService(BluetoothManager::class.java)
             ?.adapter?.bondedDevices?.toList().orEmpty().sortedBy { it.name ?: it.address }
@@ -75,18 +80,16 @@ private fun ScannerScreen() {
         if (chosen != null) prefs.edit().putString("last_bt_addr", chosen.address).apply()
         statusText = if (chosen != null) "" else "Спаренные адаптеры не найдены."
     }
-
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) loadPaired() else statusText = "Нужно разрешение Bluetooth."
     }
-
     fun requestDevices() {
         val need = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
         if (need) permLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT) else loadPaired()
     }
-
     fun sendToAi(label: String, note: String, fallback: String, snap: JSONObject) {
+        lastSnap = snap
         scope.launch {
             runCatching { AiClient.analyze(note + symptom.ifBlank { fallback }, snap, historyJson) }
                 .onSuccess { res ->
@@ -101,7 +104,6 @@ private fun ScannerScreen() {
             busy = false
         }
     }
-
     if (showWelcome) {
         WelcomeDialog(dontShowAgain, { dontShowAgain = it }, {
             if (dontShowAgain) prefs.edit().putBoolean("hide_welcome", true).apply()
@@ -109,7 +111,6 @@ private fun ScannerScreen() {
         }, { showWelcome = false })
     }
     if (showConnectHelp) ConnectHelpDialog { showConnectHelp = false }
-
     Column(
         Modifier.fillMaxSize().background(RemDocColors.Background)
             .statusBarsPadding().navigationBarsPadding()
@@ -153,25 +154,25 @@ private fun ScannerScreen() {
         Card(shape = CardRadius, colors = remDocCardColors(), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
-                    value = carInfo,
+                    value = carInfo, enabled = !inputsLocked,
                     onValueChange = { carInfo = it; prefs.edit().putString("car_info", it).apply() },
                     label = { Text("Автомобиль") },
-                    placeholder = { Text("Марка, модель, год, мотор, топливо в свободной форме") },
+                    placeholder = { Text("Марка, модель, год, мотор, топливо, КПП") },
                     shape = FieldRadius, colors = remDocFieldColors(), singleLine = true, modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
-                    value = symptom,
+                    value = symptom, enabled = !inputsLocked,
                     onValueChange = { symptom = it; prefs.edit().putString("symptom", it).apply() },
                     label = { Text("Описание проблемы") },
                     placeholder = { Text("Подробно своими словами: когда началось, условия, ошибки и что уже делали") },
                     shape = FieldRadius, colors = remDocFieldColors(), minLines = 3, maxLines = 6, modifier = Modifier.fillMaxWidth()
                 )
                 Row(
-                    Modifier.fillMaxWidth().clickable { noStartMode = !noStartMode; ignitionSnap = null },
+                    Modifier.fillMaxWidth().clickable(enabled = !inputsLocked) { noStartMode = !noStartMode; ignitionSnap = null },
                     Arrangement.SpaceBetween, Alignment.CenterVertically
                 ) {
                     Text("Автомобиль не заводится", style = MaterialTheme.typography.bodyMedium)
-                    Switch(checked = noStartMode, onCheckedChange = { noStartMode = it; ignitionSnap = null })
+                    Switch(checked = noStartMode, enabled = !inputsLocked, onCheckedChange = { noStartMode = it; ignitionSnap = null })
                 }
                 if (noStartMode) {
                     Text(
@@ -188,17 +189,11 @@ private fun ScannerScreen() {
                 statusText = "Опрашиваю датчики на зажигании..."
                 scope.launch {
                     runCatching { Elm327Engine(dev).scanIgnitionOnly(carInfo.ifBlank { "не указано" }) }
-                        .onSuccess {
-                            ignitionSnap = it
-                            rawJson = it.toString(2)
-                            statusText = "Готово. Выбери действие ниже."
-                        }
+                        .onSuccess { ignitionSnap = it; rawJson = it.toString(2); statusText = "Готово. Выбери действие ниже." }
                         .onFailure { statusText = "Ошибка: ${it.message}" }
                     busy = false
                 }
-            }, modifier = Modifier.fillMaxWidth().height(50.dp)) {
-                Text(if (busy) "Идёт опрос..." else "Опросить на зажигании")
-            }
+            }, modifier = Modifier.fillMaxWidth().height(50.dp)) { Text(if (busy) "Идёт опрос..." else "Опросить на зажигании") }
             ignitionSnap?.let { stage1 ->
                 Button(enabled = !busy && selected != null, shape = FieldRadius, onClick = {
                     val dev = selected ?: return@Button
@@ -227,13 +222,14 @@ private fun ScannerScreen() {
                         .onSuccess { rawJson = it.toString(2); sendToAi("Первичная проверка", "", "общая проверка", it) }
                         .onFailure { statusText = "Ошибка: ${it.message}"; busy = false }
                 }
-            }, modifier = Modifier.fillMaxWidth().height(50.dp)) {
-                Text(if (busy) "Идёт проверка..." else "Проверить автомобиль")
+            }, modifier = Modifier.fillMaxWidth().height(50.dp)) { Text(if (busy) "Идёт проверка..." else "Проверить автомобиль") }
+        }
+        if (steps.isNotEmpty()) {
+            TextButton(enabled = !busy, onClick = { resetSession() }, modifier = Modifier.fillMaxWidth()) {
+                Text("Новая проверка")
             }
         }
-        if (statusText.isNotEmpty()) {
-            Text(statusText, style = MaterialTheme.typography.bodySmall, color = RemDocColors.Muted)
-        }
+        if (statusText.isNotEmpty()) Text(statusText, style = MaterialTheme.typography.bodySmall, color = RemDocColors.Muted)
         ResultCards(
             steps = steps, busy = busy, hasAdapter = selected != null,
             onRunNextStep = { ns ->
@@ -250,6 +246,12 @@ private fun ScannerScreen() {
                 val snap = buildDemoSnapshot(carInfo, ns.durationSec)
                 rawJson = snap.toString(2); statusText = "Выполняю шаг: ${ns.buttonText}..."
                 sendToAi(ns.buttonText, "[Шаг: ${ns.buttonText}] ", "уточнение", snap)
+            },
+            onSendReply = { questions, answer ->
+                val snap = lastSnap ?: return@ResultCards
+                busy = true; showLog = false; statusText = "Уточняю разбор с учётом ответа..."
+                val qa = "Вопросы: " + questions.joinToString("; ") + ". Ответ владельца: " + answer
+                sendToAi("Ответ владельца", "[$qa] ", "уточнение", snap)
             }
         )
         if (rawJson.isNotEmpty()) {
