@@ -140,7 +140,7 @@ private fun ScannerScreen() {
     if (showConnectHelp) ConnectHelpDialog { showConnectHelp = false }
     val navItems = listOf(
         "Разбор" to R.drawable.ic_nav_diag,
-        "Параметры" to R.drawable.ic_nav_params,
+        "Датчики" to R.drawable.ic_nav_params,
         "Ошибки" to R.drawable.ic_nav_dtc,
         "Ещё" to R.drawable.ic_nav_more
     )
@@ -335,13 +335,14 @@ private fun ScannerScreen() {
                             rawJson = snap.toString(2); statusText = "Выполняю шаг: ${ns.buttonText}..."
                             sendToAi(ns.buttonText, "[Шаг: ${ns.buttonText}] ", "уточнение", snap)
                         },
-                        onSendReply = { questions, answer ->
+                                            onSendReply = { questions, answer ->
                             val snap = lastSnap ?: return@ResultCards
-                            busy = true; showLog = false; statusText = "Уточняю разбор с учётом ответа..."
-                            val qa = "Вопросы: " + questions.joinToString("; ") + ". Ответ владельца: " + answer
-                            sendToAi("Ответ владельца", "[$qa] ", "уточнение", snap)
+                            busy = true; showLog = false; statusText = "Пересматриваю разбор с учётом дополнений..."
+                            val qPart = if (questions.isEmpty()) "" else "Вопросы: " + questions.joinToString("; ") + ". "
+                            val qa = qPart + "Возражения и дополнения владельца: " + answer
+                            sendToAi("Дополнение владельца", "[$qa] ", "уточнение", snap)
                         }
-                    )
+                                            )
                     if (rawJson.isNotEmpty()) {
                         TextButton(onClick = { showLog = !showLog }, modifier = Modifier.fillMaxWidth()) {
                             Text(if (showLog) "Скрыть лог" else "Посмотреть лог")
