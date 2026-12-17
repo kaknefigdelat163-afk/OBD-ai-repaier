@@ -21,7 +21,8 @@ data class DiagResult(
     val summary: String,
     val causes: List<CauseItem>,
     val nextStep: NextStepSpec,
-    val manualChecks: List<String>
+    val followUpQuestions: List<String> = emptyList(),
+    val manualChecks: List<String> = emptyList()
 )
 
 object AiClient {
@@ -37,11 +38,10 @@ object AiClient {
             .put("symptom", symptom)
             .put("history", history)
             .put("snapshot", snapshot)
-
         val conn = (URL(BACKEND_URL).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 15_000
-            readTimeout = 45_000
+            readTimeout = 90_000
             useCaches = false
             doOutput = true
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
@@ -49,13 +49,11 @@ object AiClient {
             setRequestProperty("Connection", "close")
             setRequestProperty("User-Agent", "RemDoc/0.3")
         }
-
         conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
         val code = conn.responseCode
         val stream = if (code in 200..299) conn.inputStream else conn.errorStream
         val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
         conn.disconnect()
-
         if (code !in 200..299) error("Код ответа $code")
 
         val json = JSONObject(text)
@@ -67,20 +65,10 @@ object AiClient {
             }
         }
         val ns = json.optJSONObject("next_step") ?: JSONObject()
-        val pidsArr = ns.optJSONArray("pids") ?: JSONArray()
-        val pids = buildList {
-            for (i in 0 until pidsArr.length()) {
-                val p = pidsArr.optString(i)
-                if (p.isNotBlank()) add(p)
-            }
-        }
-        val checksArr = json.optJSONArray("manual_checks") ?: JSONArray()
-        val checks = buildList {
-            for (i in 0 until checksArr.length()) {
-                val item = checksArr.optString(i)
-                if (item.isNotBlank()) add(item)
-            }
-        }
+        val pids = readStringArray(ns.optJSONArray("pids"))
+        val questions = readStringArray(json.optJSONArray("follow_up_questions"))
+        val checks = readStringArray(json.optJSONArray("manual_checks"))
+
         DiagResult(
             summary = json.optString("summary"),
             causes = causes,
@@ -91,7 +79,16 @@ object AiClient {
                 durationSec = ns.optInt("duration_sec", 15),
                 pids = pids
             ),
+            followUpQuestions = questions,
             manualChecks = checks
         )
+    }
+
+    private fun readStringArray(arr: JSONArray?): List<String> = buildList {
+        if (arr == null) return@buildList
+        for (i in 0 until arr.length()) {
+            val item = arr.optString(i).trim()
+            if (item.isNotEmpty()) add(item)
+        }
     }
 }
