@@ -93,9 +93,7 @@ class Elm327Engine(private val device: BluetoothDevice) {
                     rec.second?.let { put("at_rpm_min", it) }
                     rec.third?.let { put("at_rpm_max", it) }
                 }
-        } finally {
-            runCatching { socket?.close() }
-        }
+        } finally { runCatching { socket?.close() } }
     }
 
     @SuppressLint("MissingPermission")
@@ -120,9 +118,7 @@ class Elm327Engine(private val device: BluetoothDevice) {
                     rec.second?.let { put("at_rpm_min", it) }
                     rec.third?.let { put("at_rpm_max", it) }
                 }
-        } finally {
-            runCatching { socket?.close() }
-        }
+        } finally { runCatching { socket?.close() } }
     }
     @SuppressLint("MissingPermission")
     suspend fun scanIgnitionOnly(carInfo: String): JSONObject = withContext(Dispatchers.IO) {
@@ -167,6 +163,41 @@ class Elm327Engine(private val device: BluetoothDevice) {
         } finally { runCatching { socket?.close() } }
     }
 
+    @SuppressLint("MissingPermission")
+    suspend fun readLiveTable(): List<Triple<String, String, String>> = withContext(Dispatchers.IO) {
+        try {
+            openAndInit()
+            val supported = discoverSupportedPids()
+            val list = ObdCatalog.core.filter { supported.isEmpty() || it.pid in supported }
+            buildList {
+                add(Triple("Напряжение АКБ", sendCmd("ATRV").ifBlank { "—" }, "В"))
+                for (def in list) {
+                    val v = readPid(def) ?: continue
+                    val isPress = def.name == "rail_press" || def.name == "fuel_press"
+                    val shown = if (isPress) fmt(v / 100.0) else fmt(v)
+                    val unit = if (isPress) "бар" else ruUnit(def.unit)
+                    add(Triple(ruPidName(def.name), shown.toString(), unit))
+                }
+            }
+        } finally { runCatching { socket?.close() } }
+    }
+
+    @SuppressLint("MissingPermission")
+    suspend fun readDtcLists(): Pair<List<String>, List<String>> = withContext(Dispatchers.IO) {
+        try {
+            openAndInit()
+            readDtc("03", "43") to readDtc("07", "47")
+        } finally { runCatching { socket?.close() } }
+    }
+
+    @SuppressLint("MissingPermission")
+    suspend fun clearDtcs(): Boolean = withContext(Dispatchers.IO) {
+        try {
+            openAndInit()
+            val resp = sendCmd("04", 2500L).replace(" ", "")
+            resp.contains("44") || resp.contains("OK")
+        } finally { runCatching { socket?.close() } }
+    }
     @SuppressLint("MissingPermission")
     private suspend fun openAndInit() {
         val s = device.createRfcommSocketToServiceRecord(sppUuid)
@@ -288,6 +319,33 @@ class Elm327Engine(private val device: BluetoothDevice) {
         val prefixes = arrayOf("P", "C", "B", "U")
         val first = chunk[0].digitToIntOrNull(16) ?: return null
         return "${prefixes[(first shr 2) and 0x03]}${first and 0x03}${chunk.substring(1)}"
+    }
+
+    private fun ruPidName(id: String): String = when (id) {
+        "load" -> "Расчётная нагрузка"
+        "coolant" -> "Температура ОЖ"
+        "stft_b1" -> "Краткая коррекция Б1"
+        "ltft_b1" -> "Длинная коррекция Б1"
+        "stft_b2" -> "Краткая коррекция Б2"
+        "ltft_b2" -> "Длинная коррекция Б2"
+        "fuel_press" -> "Давление топлива"
+        "map" -> "Давление во впуске"
+        "rpm" -> "Обороты двигателя"
+        "speed" -> "Скорость"
+        "timing" -> "Угол зажигания"
+        "iat" -> "Температура на впуске"
+        "maf" -> "Расход воздуха (MAF)"
+        "throttle" -> "Положение дросселя"
+        "rail_press" -> "Давление в рампе"
+        "fuel_lvl" -> "Уровень топлива"
+        "baro" -> "Атмосферное давление"
+        "ctrl_mod_v" -> "Напряжение ЭБУ"
+        else -> id
+    }
+
+    private fun ruUnit(u: String): String = when (u) {
+        "C" -> "°C"; "kPa" -> "кПа"; "rpm" -> "об/мин"
+        "km/h" -> "км/ч"; "deg" -> "°"; "g/s" -> "г/с"; "V" -> "В"; else -> u
     }
 
     private fun fmt(v: Double): Double = String.format(Locale.US, "%.2f", v).toDouble()
