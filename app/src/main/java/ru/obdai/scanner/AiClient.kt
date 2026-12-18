@@ -1,4 +1,8 @@
 package ru.obdai.scanner
+import android.annotation.SuppressLint
+import android.content.Context
+import android.os.Build
+import android.provider.Settings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -21,10 +25,19 @@ data class DiagResult(
     val causes: List<CauseItem>,
     val nextStep: NextStepSpec,
     val followUpQuestions: List<String>,
-    val manualChecks: List<String>
+    val manualChecks: List<String>,
+    val balanceAfter: Int? = null
 )
+data class WalletTx(val date: String, val title: String, val amount: Int)
+data class WalletState(val balance: Int, val price: Int, val tx: List<WalletTx>)
+class InsufficientFundsException(val currentBalance: Int) : IOException("Недостаточно средств на балансе")
 object AiClient {
     private const val ENDPOINT = "https://" + "obd-ai-proxy.kaknefigdelat163.workers.dev"
+    @SuppressLint("HardwareIds")
+    fun deviceId(context: Context): String {
+        val raw = Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID).orEmpty()
+        return raw.ifBlank { "fallback_" + Build.MODEL.hashCode() }
+    }
     suspend fun pingServer(): Boolean = withContext(Dispatchers.IO) {
         runCatching {
             val conn = (URL("$ENDPOINT?ping=1").openConnection() as HttpURLConnection).apply {
@@ -39,18 +52,64 @@ object AiClient {
             }
         }.getOrDefault(false)
     }
+    suspend fun fetchWallet(deviceId: String): WalletState = withContext(Dispatchers.IO) {
+        val conn = (URL("$ENDPOINT?wallet=1&device=$deviceId").openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 8_000
+            readTimeout = 10_000
+        }
+        try {
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) throw IOException("Ошибка загрузки кошелька ($code)")
+            parseWallet(JSONObject(text))
+        } finally {
+            conn.disconnect()
+        }
+    }
+    suspend fun testTopUp(deviceId: String, amount: Int = 49): WalletState = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("action", "topup_test")
+            .put("device_id", deviceId)
+            .put("amount", amount)
+        val resp = postJson(body, readTimeoutMs = 12_000)
+        parseWallet(resp)
+    }
+    suspend fun sendFeedback(deviceId: String, text: String, log: String): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject()
+                .put("action", "feedback")
+                .put("device_id", deviceId)
+                .put("phone", "${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE})")
+                .put("text", text)
+                .put("log", log)
+            val resp = postJson(body, readTimeoutMs = 12_000)
+            resp.optBoolean("ok", false)
+        }.getOrDefault(false)
+    }
     suspend fun analyze(
+        deviceId: String,
+        sessionId: String,
         symptom: String,
         snapshot: JSONObject,
         history: JSONArray,
         jobId: String = UUID.randomUUID().toString()
     ): DiagResult = withContext(Dispatchers.IO) {
         val body = JSONObject()
+            .put("device_id", deviceId)
+            .put("session_id", sessionId)
             .put("job_id", jobId)
             .put("symptom", symptom)
             .put("history", history)
             .put("snapshot", snapshot)
-        val direct = runCatching { postAnalyze(body) }.getOrNull()
+        val direct = try {
+            postJson(body, readTimeoutMs = 90_000)
+        } catch (e: InsufficientFundsException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
         if (direct != null) {
             return@withContext unwrapRecord(direct)
         }
@@ -62,30 +121,31 @@ object AiClient {
             if (poll == null) {
                 networkFails += 1
                 if (networkFails >= 10) {
-                    throw IOException("Нет стабильной связи — проверь интернет и повтори")
+                    throw IOException("Нет стабильной связи с сервером — проверь интернет и повтори")
                 }
                 continue
             }
             networkFails = 0
             when (poll.optString("status")) {
-                "done" -> return@withContext parseResult(poll.getJSONObject("result"))
+                "done" -> return@withContext unwrapRecord(poll)
                 "error" -> throw IOException(poll.optString("error").ifBlank { "Ошибка обработки на сервере" })
             }
         }
         throw IOException("Не удалось получить ответ от сервера — попробуй ещё раз")
     }
     private fun unwrapRecord(json: JSONObject): DiagResult {
+        val bal = if (json.has("balance") && !json.isNull("balance")) json.optInt("balance") else null
         return when (json.optString("status")) {
-            "done" -> parseResult(json.getJSONObject("result"))
+            "done" -> parseResult(json.getJSONObject("result"), bal)
             "error" -> throw IOException(json.optString("error").ifBlank { "Ошибка обработки на сервере" })
-            else -> parseResult(json)
+            else -> parseResult(json, bal)
         }
     }
-    private fun postAnalyze(body: JSONObject): JSONObject {
+    private fun postJson(body: JSONObject, readTimeoutMs: Int): JSONObject {
         val conn = (URL(ENDPOINT).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
-            connectTimeout = 20_000
-            readTimeout = 90_000
+            connectTimeout = 15_000
+            readTimeout = readTimeoutMs
             doOutput = true
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
         }
@@ -94,6 +154,10 @@ object AiClient {
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (code == 402) {
+                val bal = runCatching { JSONObject(text).optInt("balance", 0) }.getOrDefault(0)
+                throw InsufficientFundsException(bal)
+            }
             if (code !in 200..299) {
                 val msg = runCatching { JSONObject(text).optString("error") }.getOrNull()
                     ?.takeIf { it.isNotBlank() } ?: "код $code"
@@ -114,23 +178,33 @@ object AiClient {
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-            if (code !in 200..299) {
-                throw IOException("код $code")
-            }
+            if (code !in 200..299) throw IOException("код $code")
             return JSONObject(text)
         } finally {
             conn.disconnect()
         }
     }
-    private fun parseResult(json: JSONObject): DiagResult {
+    private fun parseWallet(json: JSONObject): WalletState {
+        val arr = json.optJSONArray("tx") ?: JSONArray()
+        val list = buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                add(WalletTx(o.optString("date"), o.optString("title"), o.optInt("amount")))
+            }
+        }
+        return WalletState(
+            balance = json.optInt("balance", 49),
+            price = json.optInt("price", 49),
+            tx = list
+        )
+    }
+    private fun parseResult(json: JSONObject, balanceAfter: Int?): DiagResult {
         val causesArr = json.optJSONArray("causes") ?: JSONArray()
         val causes = buildList {
             for (i in 0 until causesArr.length()) {
                 val item = causesArr.optJSONObject(i) ?: continue
                 val title = item.optString("title").trim()
-                if (title.isNotEmpty()) {
-                    add(CauseItem(title = title, text = item.optString("text").trim()))
-                }
+                if (title.isNotEmpty()) add(CauseItem(title, item.optString("text").trim()))
             }
         }
         val nsObj = json.optJSONObject("next_step") ?: JSONObject()
@@ -153,7 +227,8 @@ object AiClient {
             causes = causes,
             nextStep = nextStep,
             followUpQuestions = json.optJSONArray("follow_up_questions").toStringList(),
-            manualChecks = json.optJSONArray("manual_checks").toStringList()
+            manualChecks = json.optJSONArray("manual_checks").toStringList(),
+            balanceAfter = balanceAfter
         )
     }
     private fun JSONArray?.toStringList(): List<String> {
