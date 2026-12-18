@@ -23,32 +23,43 @@ data class SessionStep(
 private fun isDisclaimerLine(text: String): Boolean =
     text.startsWith("Рекомендации носят справочный характер")
 @Composable
-private fun SectionTile(
-    title: String,
-    subtitle: String,
+private fun StepBanner(
+    step: SessionStep,
     expanded: Boolean,
-    onClick: () -> Unit
+    onToggle: () -> Unit
 ) {
     Surface(
         shape = CardRadius,
         color = RemDocColors.Card,
-        border = BorderStroke(1.dp, RemDocColors.Border),
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)
+        border = BorderStroke(1.5.dp, Color(0xFFBFDBFE)),
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onToggle)
     ) {
         Row(
-            Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = RemDocColors.Ink, maxLines = 1)
-                Text(subtitle, fontSize = 12.sp, color = RemDocColors.Muted, maxLines = 1)
+            Surface(color = Color(0xFFDBEAFE), shape = RoundedCornerShape(8.dp)) {
+                Text(
+                    "ШАГ ${step.number}",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF1E3A8A),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
             }
+            Text(
+                step.label,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = RemDocColors.Ink,
+                maxLines = 1,
+                modifier = Modifier.weight(1f)
+            )
             Text(
                 if (expanded) "⌄" else "›",
                 fontSize = 20.sp,
-                color = RemDocColors.Muted,
-                modifier = Modifier.padding(start = 10.dp)
+                color = RemDocColors.Muted
             )
         }
     }
@@ -62,40 +73,53 @@ fun ResultCards(
     onRunDemoNextStep: (NextStepSpec) -> Unit,
     onSendReply: (List<String>, String) -> Unit
 ) {
-    val latest = steps.lastOrNull() ?: return
-    val isFollowUp = latest.number > 1
-    val measureOnly = isFollowUp && latest.result.causes.isEmpty() && latest.result.nextStep.needed
-    var showSummary by remember(latest.number) { mutableStateOf(isFollowUp && !measureOnly) }
-    var showNext by remember(latest.number) { mutableStateOf(measureOnly) }
-    var showAllCauses by remember(latest.number) { mutableStateOf(false) }
-    var showHistory by remember { mutableStateOf(false) }
-    var replyDraft by remember(latest.number) { mutableStateOf("") }
-    var secondsLeft by remember(latest.number) { mutableIntStateOf(0) }
+    if (steps.isEmpty()) return
+    val lastNum = steps.last().number
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        steps.forEach { step ->
+            val isLatest = step.number == lastNum
+            StepCardBlock(
+                step = step,
+                isLatest = isLatest,
+                lastNum = lastNum,
+                busy = busy,
+                hasAdapter = hasAdapter,
+                onRunNextStep = onRunNextStep,
+                onRunDemoNextStep = onRunDemoNextStep,
+                onSendReply = onSendReply
+            )
+        }
+    }
+}
+@Composable
+private fun StepCardBlock(
+    step: SessionStep,
+    isLatest: Boolean,
+    lastNum: Int,
+    busy: Boolean,
+    hasAdapter: Boolean,
+    onRunNextStep: (NextStepSpec) -> Unit,
+    onRunDemoNextStep: (NextStepSpec) -> Unit,
+    onSendReply: (List<String>, String) -> Unit
+) {
+    var stepExpanded by remember(step.number, lastNum) { mutableStateOf(isLatest) }
+    var showAllCauses by remember(step.number) { mutableStateOf(false) }
+    var replyDraft by remember(step.number) { mutableStateOf("") }
+    var secondsLeft by remember(step.number) { mutableIntStateOf(0) }
     LaunchedEffect(busy) { if (!busy) secondsLeft = 0 }
     LaunchedEffect(secondsLeft) {
         if (secondsLeft > 0) { delay(1000); secondsLeft -= 1 }
     }
-    val ns = latest.result.nextStep
-    val inspectionLines = latest.result.manualChecks.filterNot(::isDisclaimerLine)
-    val disclaimerLine = latest.result.manualChecks.firstOrNull(::isDisclaimerLine)
-    val causes = latest.result.causes
+    val ns = step.result.nextStep
+    val measureOnly = step.number > 1 && step.result.causes.isEmpty() && ns.needed
+    val inspectionLines = step.result.manualChecks.filterNot(::isDisclaimerLine)
+    val disclaimerLine = step.result.manualChecks.firstOrNull(::isDisclaimerLine)
+    val causes = step.result.causes
     val visibleCauses = if (showAllCauses || causes.size <= 3) causes else causes.take(3)
-    val summaryTitle = if (isFollowUp) "Уточнённый разбор" else "Результат разбора"
-    val summarySub = buildString {
-        append(if (causes.isEmpty()) "По данным сканера" else "Причин: ${causes.size}")
-        append(" • шаг ${latest.number}")
-    }
-    val nextTitle = if (measureOnly) "Контрольный замер" else "Что делать дальше"
-    val nextSub = buildString {
-        if (ns.needed) append("Замер ${ns.durationSec} сек")
-        if (ns.needed && inspectionLines.isNotEmpty()) append(" и ")
-        if (inspectionLines.isNotEmpty()) append("осмотр (${inspectionLines.size})")
-        if (!ns.needed && inspectionLines.isEmpty()) append("Уточнить или возразить")
-    }
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (!measureOnly) {
-            SectionTile(summaryTitle, summarySub, showSummary) { showSummary = !showSummary }
-            if (showSummary) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        StepBanner(step = step, expanded = stepExpanded) { stepExpanded = !stepExpanded }
+        if (stepExpanded) {
+            if (!measureOnly && step.result.summary.isNotEmpty()) {
                 Surface(
                     shape = FieldRadius,
                     color = RemDocColors.InputFill,
@@ -105,7 +129,7 @@ fun ResultCards(
                     Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
                         Box(Modifier.width(3.dp).fillMaxHeight().background(RemDocColors.Primary))
                         Text(
-                            latest.result.summary,
+                            step.result.summary,
                             fontSize = 13.5.sp,
                             lineHeight = 19.sp,
                             color = RemDocColors.Ink,
@@ -113,43 +137,40 @@ fun ResultCards(
                         )
                     }
                 }
-                visibleCauses.forEachIndexed { idx, cause ->
-                    Surface(
-                        shape = CardRadius,
-                        color = RemDocColors.Card,
-                        border = BorderStroke(1.dp, RemDocColors.Border),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier.size(22.dp).clip(CircleShape).background(Color(0xFFDBEAFE))
-                            ) {
-                                Text("${idx + 1}", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF1E3A8A))
-                            }
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(cause.title, fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold, color = RemDocColors.Ink)
-                                if (cause.text.isNotEmpty()) {
-                                    Text(cause.text, fontSize = 13.sp, lineHeight = 18.sp, color = RemDocColors.Muted)
-                                }
+            }
+            visibleCauses.forEachIndexed { idx, cause ->
+                Surface(
+                    shape = CardRadius,
+                    color = RemDocColors.Card,
+                    border = BorderStroke(1.dp, RemDocColors.Border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.size(22.dp).clip(CircleShape).background(Color(0xFFDBEAFE))
+                        ) {
+                            Text("${idx + 1}", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF1E3A8A))
+                        }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(cause.title, fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold, color = RemDocColors.Ink)
+                            if (cause.text.isNotEmpty()) {
+                                Text(cause.text, fontSize = 13.sp, lineHeight = 18.sp, color = RemDocColors.Muted)
                             }
                         }
                     }
                 }
-                if (causes.size > 3) {
-                    Text(
-                        if (showAllCauses) "Скрыть дополнительные причины" else "Ещё ${causes.size - 3} причины",
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = RemDocColors.Primary,
-                        modifier = Modifier.clickable { showAllCauses = !showAllCauses }.padding(horizontal = 4.dp, vertical = 2.dp)
-                    )
-                }
             }
-        }
-        SectionTile(nextTitle, nextSub, showNext) { showNext = !showNext }
-        if (showNext) {
-            if (ns.needed) {
+            if (causes.size > 3) {
+                Text(
+                    if (showAllCauses) "Скрыть дополнительные причины" else "Показать все причины (${causes.size})",
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = RemDocColors.Primary,
+                    modifier = Modifier.clickable { showAllCauses = !showAllCauses }.padding(horizontal = 4.dp, vertical = 2.dp)
+                )
+            }
+            if (isLatest && ns.needed) {
                 Surface(
                     shape = CardRadius,
                     color = RemDocColors.Card,
@@ -157,9 +178,8 @@ fun ResultCards(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Контрольный замер", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = RemDocColors.Ink)
-                        if (measureOnly) {
-                            Text(latest.result.summary, fontSize = 12.5.sp, color = RemDocColors.Muted)
+                        if (!measureOnly) {
+                            Text("Контрольный замер", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = RemDocColors.Ink)
                         }
                         Text(ns.instruction, fontSize = 13.sp, lineHeight = 18.sp, color = RemDocColors.Ink)
                         Button(
@@ -201,7 +221,7 @@ fun ResultCards(
                     Text(note, fontSize = 11.sp, lineHeight = 15.sp, color = RemDocColors.Muted, modifier = Modifier.padding(horizontal = 4.dp))
                 }
             }
-            if (!measureOnly) {
+            if (isLatest && !measureOnly) {
                 Surface(
                     shape = CardRadius,
                     color = RemDocColors.Card,
@@ -210,7 +230,7 @@ fun ResultCards(
                 ) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Уточнить или возразить", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = RemDocColors.Ink)
-                        latest.result.followUpQuestions.forEachIndexed { idx, q ->
+                        step.result.followUpQuestions.forEachIndexed { idx, q ->
                             Text("${idx + 1}. $q", fontSize = 12.5.sp, lineHeight = 17.sp, color = RemDocColors.Muted)
                         }
                         OutlinedTextField(
@@ -232,30 +252,9 @@ fun ResultCards(
                         Button(
                             enabled = !busy && replyDraft.isNotBlank(),
                             shape = FieldRadius,
-                            onClick = { onSendReply(latest.result.followUpQuestions, replyDraft.trim()) },
+                            onClick = { onSendReply(step.result.followUpQuestions, replyDraft.trim()) },
                             modifier = Modifier.fillMaxWidth()
                         ) { Text("Отправить дополнение") }
-                    }
-                }
-            }
-        }
-        if (steps.size > 1) {
-            SectionTile("История шагов", "Выполнено: ${steps.size}", showHistory) { showHistory = !showHistory }
-            if (showHistory) {
-                Surface(
-                    shape = CardRadius,
-                    color = RemDocColors.Card,
-                    border = BorderStroke(1.dp, RemDocColors.Border),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        steps.forEachIndexed { idx, st ->
-                            if (idx > 0) HorizontalDivider(color = RemDocColors.Border)
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text("Шаг ${st.number}: ${st.label}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = RemDocColors.Ink)
-                                Text(st.result.summary, fontSize = 12.sp, lineHeight = 16.sp, color = RemDocColors.Muted)
-                            }
-                        }
                     }
                 }
             }
