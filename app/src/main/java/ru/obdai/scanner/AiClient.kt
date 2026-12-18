@@ -1,4 +1,5 @@
 package ru.obdai.scanner
+
 import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Build
@@ -12,7 +13,9 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
+
 data class CauseItem(val title: String, val text: String)
+
 data class NextStepSpec(
     val needed: Boolean,
     val buttonText: String,
@@ -20,24 +23,42 @@ data class NextStepSpec(
     val durationSec: Int,
     val pids: List<String>
 )
+
 data class DiagResult(
     val summary: String,
     val causes: List<CauseItem>,
     val nextStep: NextStepSpec,
     val followUpQuestions: List<String>,
     val manualChecks: List<String>,
-    val balanceAfter: Int? = null
+    val balanceAfter: Int? = null,
+    val isVip: Boolean = false
 )
-data class WalletTx(val date: String, val title: String, val amount: Int)
-data class WalletState(val balance: Int, val price: Int, val tx: List<WalletTx>)
+
+data class WalletTx(
+    val date: String,
+    val title: String,
+    val amount: Int,
+    val sessionId: String = ""
+)
+
+data class WalletState(
+    val balance: Int,
+    val price: Int,
+    val isVip: Boolean = false,
+    val tx: List<WalletTx> = emptyList(),
+    val message: String = ""
+)
+
 class InsufficientFundsException(val currentBalance: Int) : IOException("Недостаточно средств на балансе")
 object AiClient {
     private const val ENDPOINT = "https://" + "obd-ai-proxy.kaknefigdelat163.workers.dev"
+
     @SuppressLint("HardwareIds")
     fun deviceId(context: Context): String {
         val raw = Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID).orEmpty()
         return raw.ifBlank { "fallback_" + Build.MODEL.hashCode() }
     }
+
     suspend fun pingServer(): Boolean = withContext(Dispatchers.IO) {
         runCatching {
             val conn = (URL("$ENDPOINT?ping=1").openConnection() as HttpURLConnection).apply {
@@ -52,6 +73,7 @@ object AiClient {
             }
         }.getOrDefault(false)
     }
+
     suspend fun fetchWallet(deviceId: String): WalletState = withContext(Dispatchers.IO) {
         val conn = (URL("$ENDPOINT?wallet=1&device=$deviceId").openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
@@ -68,14 +90,16 @@ object AiClient {
             conn.disconnect()
         }
     }
-    suspend fun testTopUp(deviceId: String, amount: Int = 49): WalletState = withContext(Dispatchers.IO) {
+
+    suspend fun redeemPromo(deviceId: String, promoCode: String): WalletState = withContext(Dispatchers.IO) {
         val body = JSONObject()
-            .put("action", "topup_test")
+            .put("action", "redeem_promo")
             .put("device_id", deviceId)
-            .put("amount", amount)
+            .put("code", promoCode.trim())
         val resp = postJson(body, readTimeoutMs = 12_000)
         parseWallet(resp)
     }
+
     suspend fun sendFeedback(deviceId: String, text: String, log: String): Boolean = withContext(Dispatchers.IO) {
         runCatching {
             val body = JSONObject()
@@ -133,14 +157,17 @@ object AiClient {
         }
         throw IOException("Не удалось получить ответ от сервера — попробуй ещё раз")
     }
+
     private fun unwrapRecord(json: JSONObject): DiagResult {
         val bal = if (json.has("balance") && !json.isNull("balance")) json.optInt("balance") else null
+        val vip = json.optBoolean("is_vip", false)
         return when (json.optString("status")) {
-            "done" -> parseResult(json.getJSONObject("result"), bal)
+            "done" -> parseResult(json.getJSONObject("result"), bal, vip)
             "error" -> throw IOException(json.optString("error").ifBlank { "Ошибка обработки на сервере" })
-            else -> parseResult(json, bal)
+            else -> parseResult(json, bal, vip)
         }
     }
+
     private fun postJson(body: JSONObject, readTimeoutMs: Int): JSONObject {
         val conn = (URL(ENDPOINT).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
@@ -168,6 +195,7 @@ object AiClient {
             conn.disconnect()
         }
     }
+
     private fun checkJob(jobId: String): JSONObject {
         val conn = (URL("$ENDPOINT?id=$jobId").openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
@@ -184,21 +212,32 @@ object AiClient {
             conn.disconnect()
         }
     }
+
     private fun parseWallet(json: JSONObject): WalletState {
         val arr = json.optJSONArray("tx") ?: JSONArray()
         val list = buildList {
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
-                add(WalletTx(o.optString("date"), o.optString("title"), o.optInt("amount")))
+                add(
+                    WalletTx(
+                        date = o.optString("date"),
+                        title = o.optString("title"),
+                        amount = o.optInt("amount"),
+                        sessionId = o.optString("session_id")
+                    )
+                )
             }
         }
         return WalletState(
             balance = json.optInt("balance", 49),
             price = json.optInt("price", 49),
-            tx = list
+            isVip = json.optBoolean("is_vip", false),
+            tx = list,
+            message = json.optString("message")
         )
     }
-    private fun parseResult(json: JSONObject, balanceAfter: Int?): DiagResult {
+
+    private fun parseResult(json: JSONObject, balanceAfter: Int?, isVip: Boolean): DiagResult {
         val causesArr = json.optJSONArray("causes") ?: JSONArray()
         val causes = buildList {
             for (i in 0 until causesArr.length()) {
@@ -228,9 +267,11 @@ object AiClient {
             nextStep = nextStep,
             followUpQuestions = json.optJSONArray("follow_up_questions").toStringList(),
             manualChecks = json.optJSONArray("manual_checks").toStringList(),
-            balanceAfter = balanceAfter
+            balanceAfter = balanceAfter,
+            isVip = isVip
         )
     }
+
     private fun JSONArray?.toStringList(): List<String> {
         if (this == null) return emptyList()
         return buildList {
