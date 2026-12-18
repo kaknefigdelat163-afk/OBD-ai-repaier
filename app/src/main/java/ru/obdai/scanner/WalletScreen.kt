@@ -1,6 +1,8 @@
 package ru.obdai.scanner
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -14,16 +16,23 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
+
 @Composable
 fun WalletScreen(
     deviceId: String,
     wallet: WalletState?,
+    savedSessionIds: Set<String>,
+    onOpenSavedSession: (String) -> Unit,
     onWalletUpdated: (WalletState) -> Unit,
     onBack: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    var promoInput by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf("") }
+    var noteIsError by remember { mutableStateOf(false) }
+    val isVip = wallet?.isVip == true
+
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
             Text("Кошелёк RemDoc", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = RemDocColors.Ink)
@@ -36,15 +45,23 @@ fun WalletScreen(
                 .padding(16.dp)
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Доступный баланс", fontSize = 12.sp, color = Color.White.copy(alpha = 0.78f))
                 Text(
-                    "${wallet?.balance ?: 49} ₽",
-                    fontSize = 30.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White
+                    if (isVip) "Статус аккаунта" else "Доступный баланс",
+                    fontSize = 12.sp,
+                    color = Color.White.copy(alpha = 0.78f)
                 )
                 Text(
-                    "1 полная диагностика со всеми шагами = ${wallet?.price ?: 49} ₽",
+                    if (isVip) "Безлимит (VIP)" else "${wallet?.balance ?: 49} ₽",
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isVip) Color(0xFF4ADE80) else Color.White
+                )
+                Text(
+                    if (isVip) {
+                        "Безлимитный доступ по мастер-промокоду • остаток счёта: ${wallet?.balance ?: 49} ₽"
+                    } else {
+                        "1 полная диагностика со всеми шагами = ${wallet?.price ?: 49} ₽"
+                    },
                     fontSize = 12.sp,
                     color = Color(0xFF93C5FD)
                 )
@@ -52,9 +69,59 @@ fun WalletScreen(
         }
         Card(shape = CardRadius, colors = remDocCardColors(), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Пополнение баланса", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = RemDocColors.Ink)
+                Text("Активация промокода", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = RemDocColors.Ink)
                 Text(
-                    "Сейчас включён режим тестирования: при первом запуске начислено 49 ₽, а оплата картой и СБП откроется после завершения тестов.",
+                    "Введите подарочный или партнёрский промокод (можно кириллицей или латиницей):",
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.sp,
+                    color = RemDocColors.Muted
+                )
+                OutlinedTextField(
+                    value = promoInput,
+                    onValueChange = { promoInput = it; note = "" },
+                    enabled = !loading,
+                    placeholder = { Text("Введите промокод", fontSize = 13.sp) },
+                    shape = FieldRadius,
+                    colors = remDocFieldColors(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Button(
+                    enabled = !loading && promoInput.isNotBlank(),
+                    shape = FieldRadius,
+                    onClick = {
+                        loading = true; note = ""; noteIsError = false
+                        scope.launch {
+                            runCatching { AiClient.redeemPromo(deviceId, promoInput) }
+                                .onSuccess { updated ->
+                                    onWalletUpdated(updated)
+                                    promoInput = ""
+                                    noteIsError = false
+                                    note = updated.message.ifBlank { "Промокод успешно активирован!" }
+                                }
+                                .onFailure { err ->
+                                    noteIsError = true
+                                    note = err.message ?: "Не удалось активировать промокод"
+                                }
+                            loading = false
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text(if (loading) "Проверяю..." else "Активировать промокод") }
+                if (note.isNotEmpty()) {
+                    Text(
+                        note,
+                        fontSize = 12.5.sp,
+                        color = if (noteIsError) Color(0xFFB91C1C) else Color(0xFF16A34A)
+                    )
+                }
+            }
+        }
+        Card(shape = CardRadius, colors = remDocCardColors(), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Тарифы", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = RemDocColors.Ink)
+                Text(
+                    "При первом запуске начислено 49 ₽. Онлайн-пополнение картой и СБП откроется после завершения тестирования.",
                     fontSize = 12.5.sp,
                     lineHeight = 17.sp,
                     color = RemDocColors.Muted
@@ -83,23 +150,6 @@ fun WalletScreen(
                         }
                     }
                 }
-                OutlinedButton(
-                    enabled = !loading,
-                    shape = FieldRadius,
-                    onClick = {
-                        loading = true; note = ""
-                        scope.launch {
-                            runCatching { AiClient.testTopUp(deviceId, 49) }
-                                .onSuccess { onWalletUpdated(it); note = "Тестовые +49 ₽ зачислены." }
-                                .onFailure { note = "Не удалось обновить баланс: ${it.message}" }
-                            loading = false
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text(if (loading) "Начисляю..." else "+49 ₽ для тестирования") }
-                if (note.isNotEmpty()) {
-                    Text(note, fontSize = 12.sp, color = RemDocColors.Muted)
-                }
             }
         }
         Card(shape = CardRadius, colors = remDocCardColors(), modifier = Modifier.fillMaxWidth()) {
@@ -111,18 +161,35 @@ fun WalletScreen(
                 } else {
                     list.forEachIndexed { idx, item ->
                         if (idx > 0) HorizontalDivider(color = RemDocColors.Border)
+                        val hasSaved = item.sessionId.isNotBlank() && item.sessionId in savedSessionIds
+                        val isDiagTx = item.sessionId.isNotBlank()
                         Row(
-                            Modifier.fillMaxWidth(),
+                            Modifier.fillMaxWidth()
+                                .let { m -> if (isDiagTx) m.clickable { onOpenSavedSession(item.sessionId) } else m }
+                                .padding(vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Column(Modifier.weight(1f)) {
                                 Text(item.title, fontSize = 13.sp, color = RemDocColors.Ink)
-                                Text(item.date, fontSize = 11.sp, color = RemDocColors.Muted)
+                                Text(
+                                    buildString {
+                                        append(item.date)
+                                        if (hasSaved) append(" • Открыть разбор ›")
+                                        else if (isDiagTx) append(" • Разбор удалён")
+                                    },
+                                    fontSize = 11.sp,
+                                    color = if (hasSaved) RemDocColors.Primary else RemDocColors.Muted
+                                )
                             }
                             val sign = if (item.amount > 0) "+" else ""
                             val col = if (item.amount > 0) Color(0xFF16A34A) else RemDocColors.Ink
-                            Text("$sign${item.amount} ₽", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = col)
+                            Text(
+                                if (item.amount == 0 && item.title.contains("VIP")) "VIP" else "$sign${item.amount} ₽",
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (item.amount == 0 && item.title.contains("VIP")) Color(0xFF16A34A) else col
+                            )
                         }
                     }
                 }
