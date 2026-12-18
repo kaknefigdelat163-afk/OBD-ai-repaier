@@ -1,95 +1,101 @@
-    private fun unwrapRecord(json: JSONObject): DiagResult {
-        return when (json.optString("status")) {
-            "done" -> parseResult(json.getJSONObject("result"))
-            "error" -> throw IOException(json.optString("error").ifBlank { "Ошибка обработки на сервере" })
-            else -> parseResult(json)
-        }
-    }
-    private fun postAnalyze(body: JSONObject): JSONObject {
-        val conn = (URL(ENDPOINT).openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = 20_000
-            readTimeout = 90_000
-            doOutput = true
-            setRequestProperty("Content-Type", "application/json; charset=utf-8")
-        }
-        try {
-            conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-            if (code !in 200..299) {
-                val msg = runCatching { JSONObject(text).optString("error") }.getOrNull()
-                    ?.takeIf { it.isNotBlank() } ?: "код $code"
-                throw IOException(msg)
-            }
-            return JSONObject(text)
-        } finally {
-            conn.disconnect()
-        }
-    }
-    private fun checkJob(jobId: String): JSONObject {
-        val conn = (URL("$ENDPOINT?id=$jobId").openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = 10_000
-            readTimeout = 12_000
-        }
-        try {
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-            if (code !in 200..299) {
-                throw IOException("код $code")
-            }
-            return JSONObject(text)
-        } finally {
-            conn.disconnect()
-        }
-    }
-    private fun parseResult(json: JSONObject): DiagResult {
-        val causesArr = json.optJSONArray("causes") ?: JSONArray()
-        val causes = buildList {
-            for (i in 0 until causesArr.length()) {
-                val item = causesArr.optJSONObject(i) ?: continue
-                val title = item.optString("title").trim()
-                if (title.isNotEmpty()) {
-                    add(CauseItem(title = title, text = item.optString("text").trim()))
-                }
-            }
-        }
-        val nsObj = json.optJSONObject("next_step") ?: JSONObject()
-        val pidsArr = nsObj.optJSONArray("pids") ?: JSONArray()
-        val pids = buildList {
-            for (i in 0 until pidsArr.length()) {
-                val p = pidsArr.optString(i).trim()
-                if (p.isNotEmpty()) add(p)
-            }
-        }
-        val nextStep = NextStepSpec(
-            needed = nsObj.optBoolean("needed", false),
-            buttonText = nsObj.optString("button_text", "Запись").ifBlank { "Запись" },
-            instruction = nsObj.optString("instruction").trim(),
-            durationSec = nsObj.optInt("duration_sec", 15).coerceIn(5, 30),
-            pids = pids
+package ru.obdai.scanner
+import android.Manifest
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothManager
+import android.content.pm.PackageManager
+import android.graphics.Color as AndroidColor
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+private val CONDITION_TAGS = listOf(
+    "На холодную", "На горячую", "Под нагрузкой", "После заправки", "После ремонта/ТО"
+)
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
         )
-        return DiagResult(
-            summary = json.optString("summary").trim(),
-            causes = causes,
-            nextStep = nextStep,
-            followUpQuestions = json.optJSONArray("follow_up_questions").toStringList(),
-            manualChecks = json.optJSONArray("manual_checks").toStringList()
-        )
-    }
-    private fun JSONArray?.toStringList(): List<String> {
-        if (this == null) return emptyList()
-        return buildList {
-            for (i in 0 until length()) {
-                val s = optString(i).trim()
-                if (s.isNotEmpty()) add(s)
-            }
-        }
+        super.onCreate(savedInstanceState)
+        setContent { RemDocTheme { ScannerScreen() } }
     }
 }
+@SuppressLint("MissingPermission")
+@Composable
+private fun ScannerScreen() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val scrollState = rememberScrollState()
+    val prefs = remember { context.getSharedPreferences("remdoc_prefs", 0) }
+    var activeTab by remember { mutableIntStateOf(0) }
+    var showWelcome by remember { mutableStateOf(!prefs.getBoolean("hide_welcome", false)) }
+    var dontShowAgain by remember { mutableStateOf(false) }
+    var showConnectHelp by remember { mutableStateOf(false) }
+    var devices by remember { mutableStateOf<List<BluetoothDevice>>(emptyList()) }
+    var selectedAddress by remember { mutableStateOf(prefs.getString("last_bt_addr", null)) }
+    var devicesExpanded by remember { mutableStateOf(false) }
+    var noStartMode by remember { mutableStateOf(false) }
+    var selectedTags by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var erasedArchive by remember {
+        val saved = prefs.getString("erased_dtcs", "").orEmpty()
+        mutableStateOf(if (saved.isBlank()) emptyList() else saved.split(",").filter { it.isNotBlank() })
+    }
+    var includeErased by remember { mutableStateOf(false) }
+    var ignitionSnap by remember { mutableStateOf<JSONObject?>(null) }
+    var lastSnap by remember { mutableStateOf<JSONObject?>(null) }
+    var carInfo by remember { mutableStateOf(prefs.getString("car_info", "") ?: "") }
+    var symptom by remember { mutableStateOf(prefs.getString("symptom", "") ?: "") }
+    var statusText by remember { mutableStateOf("") }
+    var serverOffline by remember { mutableStateOf(false) }
+    var checkingNet by remember { mutableStateOf(false) }
+    var steps by remember { mutableStateOf<List<SessionStep>>(emptyList()) }
+    var latestStepY by remember { mutableFloatStateOf(0f) }
+    var historyJson by remember { mutableStateOf(JSONArray()) }
+    var rawJson by remember { mutableStateOf("") }
+    var showLog by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var analyzing by remember { mutableStateOf(false) }
+    var mainTimerSec by remember { mutableIntStateOf(0) }
+    var crankTimerSec by remember { mutableIntStateOf(0) }
+    val selected = devices.firstOrNull { it.address == selectedAddress }
+    val inputsLocked = steps.isNotEmpty() || busy
+    val lowerSymptom = symptom.lowercase()
+    val focusLoad = "Под нагрузкой" in selectedTags ||
+        listOf("разгон", "тяг", "обгон", "горк", "на ходу").any { it in lowerSymptom }
     LaunchedEffect(mainTimerSec) {
         if (mainTimerSec > 0) { delay(1000); mainTimerSec -= 1 }
     }
