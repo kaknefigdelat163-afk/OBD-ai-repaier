@@ -1,5 +1,4 @@
 package ru.obdai.scanner
-
 import android.bluetooth.BluetoothDevice
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -9,7 +8,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
-
 @Composable
 fun LiveParamsTab(device: BluetoothDevice?, busy: Boolean, onBusyChange: (Boolean) -> Unit) {
     val scope = rememberCoroutineScope()
@@ -26,7 +24,7 @@ fun LiveParamsTab(device: BluetoothDevice?, busy: Boolean, onBusyChange: (Boolea
                     scope.launch {
                         runCatching { Elm327Engine(dev).readLiveTable() }
                             .onSuccess { rows = it; note = "Прочитано параметров: ${it.size}." }
-                            .onFailure { note = "Ошибка: ${it.message}" }
+                            .onFailure { note = friendlyObdError(it) }
                         onBusyChange(false)
                     }
                 },
@@ -112,7 +110,7 @@ fun DtcTab(
                                     note = "Команда сброса принята. Коды перенесены в архив."
                                 } else note = "Блок не подтвердил сброс (заглуши двигатель и оставь зажигание)."
                             }
-                            .onFailure { note = "Ошибка: ${it.message}" }
+                            .onFailure { note = friendlyObdError(it) }
                         onBusyChange(false)
                     }
                 }) { Text("Стереть") }
@@ -133,7 +131,7 @@ fun DtcTab(
                                 stored = s; pending = p
                                 note = if (s.isEmpty() && p.isEmpty()) "Ошибок в памяти нет." else "Чтение завершено."
                             }
-                            .onFailure { note = "Ошибка: ${it.message}" }
+                            .onFailure { note = friendlyObdError(it) }
                         onBusyChange(false)
                     }
                 },
@@ -169,25 +167,104 @@ fun DtcTab(
         }
     }
 }
-
 @Composable
-fun MoreTab() {
-    Card(shape = CardRadius, colors = remDocCardColors(), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("RemDoc", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            Text("Версия сборки: 0.3", style = MaterialTheme.typography.bodySmall, color = RemDocColors.Muted)
-            HorizontalDivider()
-            Text("Условия и безопасность", style = MaterialTheme.typography.titleSmall)
-            Text(
-                "Рекомендации носят справочный характер и не заменяют очную диагностику. " +
-                    "Любые работы с автомобилем выполняй только при наличии опыта и с соблюдением мер безопасности, " +
-                    "а при сомнениях обратись на СТО.",
-                style = MaterialTheme.typography.bodySmall,
-                color = RemDocColors.Muted
-            )
-            HorizontalDivider()
-            Text("Подписка и оплата", style = MaterialTheme.typography.titleSmall)
-            Text("Раздел готовится к запуску.", style = MaterialTheme.typography.bodySmall, color = RemDocColors.Muted)
+fun MoreTab(
+    deviceId: String,
+    lastRawLog: String,
+    walletBalance: Int,
+    onOpenWallet: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var showFeedback by remember { mutableStateOf(false) }
+    var fbText by remember { mutableStateOf("") }
+    var attachLog by remember { mutableStateOf(true) }
+    var sending by remember { mutableStateOf(false) }
+    var fbStatus by remember { mutableStateOf("") }
+    if (showFeedback) {
+        AlertDialog(
+            onDismissRequest = { if (!sending) showFeedback = false },
+            title = { Text("Сообщить о проблеме") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Опишите, что пошло не так или какую машину/адаптер не удалось прочитать:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = RemDocColors.Muted
+                    )
+                    OutlinedTextField(
+                        value = fbText,
+                        onValueChange = { fbText = it },
+                        enabled = !sending,
+                        placeholder = { Text("Например: при подключении к ELM327 v1.5...") },
+                        shape = FieldRadius,
+                        colors = remDocFieldColors(),
+                        minLines = 3,
+                        maxLines = 6,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (lastRawLog.isNotEmpty()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = attachLog, onCheckedChange = { attachLog = it }, enabled = !sending)
+                            Text("Прикрепить лог последнего замера", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !sending, onClick = { showFeedback = false }) { Text("Отмена") }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !sending && fbText.isNotBlank(),
+                    onClick = {
+                        sending = true
+                        scope.launch {
+                            val logPayload = if (attachLog) lastRawLog else ""
+                            val ok = AiClient.sendFeedback(deviceId, fbText.trim(), logPayload)
+                            sending = false
+                            if (ok) {
+                                fbText = ""; showFeedback = false
+                                fbStatus = "Сообщение отправлено. Спасибо!"
+                            } else {
+                                fbStatus = "Не удалось отправить — проверьте интернет и попробуйте снова."
+                            }
+                        }
+                    }
+                ) { Text(if (sending) "Отправляю..." else "Отправить") }
+            }
+        )
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Card(shape = CardRadius, colors = remDocCardColors(), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("RemDoc", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text("Версия сборки: 0.4 (тестирование)", style = MaterialTheme.typography.bodySmall, color = RemDocColors.Muted)
+                HorizontalDivider()
+                Text("Кошелёк и баланс", style = MaterialTheme.typography.titleSmall)
+                Text("На счёте: $walletBalance ₽ (1 диагностика = 49 ₽)", style = MaterialTheme.typography.bodySmall, color = RemDocColors.Muted)
+                OutlinedButton(onClick = onOpenWallet, shape = FieldRadius, modifier = Modifier.fillMaxWidth()) {
+                    Text("Открыть кошелёк и историю")
+                }
+                HorizontalDivider()
+                Text("Обратная связь", style = MaterialTheme.typography.titleSmall)
+                Button(
+                    onClick = { fbStatus = ""; showFeedback = true },
+                    shape = FieldRadius,
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Сообщить о проблеме") }
+                if (fbStatus.isNotEmpty()) {
+                    Text(fbStatus, style = MaterialTheme.typography.bodySmall, color = RemDocColors.Primary)
+                }
+                HorizontalDivider()
+                Text("Условия и безопасность", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "Рекомендации носят справочный характер и не заменяют очную диагностику. " +
+                        "Любые работы с автомобилем выполняй только при наличии опыта и с соблюдением мер безопасности, " +
+                        "а при сомнениях обратись на СТО.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = RemDocColors.Muted
+                )
+            }
         }
     }
 }
