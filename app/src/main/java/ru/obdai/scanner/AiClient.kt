@@ -25,6 +25,20 @@ data class DiagResult(
 )
 object AiClient {
     private const val ENDPOINT = "https://" + "obd-ai-proxy.kaknefigdelat163.workers.dev"
+    suspend fun pingServer(): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val conn = (URL("$ENDPOINT?ping=1").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 3_500
+                readTimeout = 3_500
+            }
+            try {
+                conn.responseCode in 200..299
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrDefault(false)
+    }
     suspend fun analyze(
         symptom: String,
         snapshot: JSONObject,
@@ -36,19 +50,19 @@ object AiClient {
             .put("symptom", symptom)
             .put("history", history)
             .put("snapshot", snapshot)
-        val startJson = startJobWithRetry(body)
-        if (startJson.optString("status") == "done" && startJson.has("result")) {
-            return@withContext parseResult(startJson.getJSONObject("result"))
+        val direct = runCatching { postAnalyze(body) }.getOrNull()
+        if (direct != null) {
+            return@withContext unwrapRecord(direct)
         }
-        val deadline = System.currentTimeMillis() + 210_000L
+        val deadline = System.currentTimeMillis() + 150_000L
         var networkFails = 0
         while (System.currentTimeMillis() < deadline) {
-            delay(3_500L)
+            delay(3_000L)
             val poll = runCatching { checkJob(jobId) }.getOrNull()
             if (poll == null) {
                 networkFails += 1
-                if (networkFails >= 12) {
-                    throw IOException("Нет стабильной связи — проверь интернет или VPN и повтори")
+                if (networkFails >= 10) {
+                    throw IOException("Нет стабильной связи — проверь интернет и повтори")
                 }
                 continue
             }
@@ -58,39 +72,37 @@ object AiClient {
                 "error" -> throw IOException(poll.optString("error").ifBlank { "Ошибка обработки на сервере" })
             }
         }
-        throw IOException("Превышено время ожидания ответа (более 3 минут)")
+        throw IOException("Не удалось получить ответ от сервера — попробуй ещё раз")
     }
-    private fun startJobWithRetry(body: JSONObject): JSONObject {
-        var lastErr: Exception? = null
-        repeat(3) { attempt ->
-            try {
-                val conn = (URL(ENDPOINT).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    connectTimeout = 15_000
-                    readTimeout = 20_000
-                    doOutput = true
-                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                }
-                try {
-                    conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-                    val code = conn.responseCode
-                    val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                    val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-                    if (code !in 200..299) {
-                        val msg = runCatching { JSONObject(text).optString("error") }.getOrNull()
-                            ?.takeIf { it.isNotBlank() } ?: "код $code"
-                        throw IOException(msg)
-                    }
-                    return JSONObject(text)
-                } finally {
-                    conn.disconnect()
-                }
-            } catch (e: Exception) {
-                lastErr = e
-                if (attempt < 2) Thread.sleep(1_500L)
-            }
+    private fun unwrapRecord(json: JSONObject): DiagResult {
+        return when (json.optString("status")) {
+            "done" -> parseResult(json.getJSONObject("result"))
+            "error" -> throw IOException(json.optString("error").ifBlank { "Ошибка обработки на сервере" })
+            else -> parseResult(json)
         }
-        throw IOException(lastErr?.message ?: "Не удалось отправить запрос на сервер")
+    }
+    private fun postAnalyze(body: JSONObject): JSONObject {
+        val conn = (URL(ENDPOINT).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 20_000
+            readTimeout = 90_000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+        }
+        try {
+            conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                val msg = runCatching { JSONObject(text).optString("error") }.getOrNull()
+                    ?.takeIf { it.isNotBlank() } ?: "код $code"
+                throw IOException(msg)
+            }
+            return JSONObject(text)
+        } finally {
+            conn.disconnect()
+        }
     }
     private fun checkJob(jobId: String): JSONObject {
         val conn = (URL("$ENDPOINT?id=$jobId").openConnection() as HttpURLConnection).apply {
