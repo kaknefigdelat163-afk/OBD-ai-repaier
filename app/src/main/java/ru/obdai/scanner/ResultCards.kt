@@ -11,6 +11,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -23,16 +25,19 @@ data class SessionStep(
 private fun isDisclaimerLine(text: String): Boolean =
     text.startsWith("Рекомендации носят справочный характер")
 @Composable
-private fun StepBanner(
-    step: SessionStep,
-    expanded: Boolean,
-    onToggle: () -> Unit
+private fun StepBadgeRow(
+    badgeText: String,
+    title: String,
+    expanded: Boolean? = null,
+    onToggle: (() -> Unit)? = null
 ) {
     Surface(
         shape = CardRadius,
         color = RemDocColors.Card,
         border = BorderStroke(1.5.dp, Color(0xFFBFDBFE)),
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onToggle)
+        modifier = Modifier.fillMaxWidth().let { m ->
+            if (onToggle != null) m.clickable(onClick = onToggle) else m
+        }
     ) {
         Row(
             Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -41,7 +46,7 @@ private fun StepBanner(
         ) {
             Surface(color = Color(0xFFDBEAFE), shape = RoundedCornerShape(8.dp)) {
                 Text(
-                    "ШАГ ${step.number}",
+                    badgeText,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
                     color = Color(0xFF1E3A8A),
@@ -49,18 +54,16 @@ private fun StepBanner(
                 )
             }
             Text(
-                step.label,
+                title,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = RemDocColors.Ink,
                 maxLines = 1,
                 modifier = Modifier.weight(1f)
             )
-            Text(
-                if (expanded) "⌄" else "›",
-                fontSize = 20.sp,
-                color = RemDocColors.Muted
-            )
+            if (expanded != null) {
+                Text(if (expanded) "⌄" else "›", fontSize = 20.sp, color = RemDocColors.Muted)
+            }
         }
     }
 }
@@ -69,8 +72,9 @@ fun ResultCards(
     steps: List<SessionStep>,
     busy: Boolean,
     hasAdapter: Boolean,
-    onRunNextStep: (NextStepSpec) -> Unit,
-    onRunDemoNextStep: (NextStepSpec) -> Unit,
+    onLatestStepPositioned: (Float) -> Unit,
+    onRunNextStep: (NextStepSpec, List<String>, String) -> Unit,
+    onRunDemoNextStep: (NextStepSpec, List<String>, String) -> Unit,
     onSendReply: (List<String>, String) -> Unit
 ) {
     if (steps.isEmpty()) return
@@ -84,6 +88,7 @@ fun ResultCards(
                 lastNum = lastNum,
                 busy = busy,
                 hasAdapter = hasAdapter,
+                onPositioned = if (isLatest) onLatestStepPositioned else null,
                 onRunNextStep = onRunNextStep,
                 onRunDemoNextStep = onRunDemoNextStep,
                 onSendReply = onSendReply
@@ -98,8 +103,9 @@ private fun StepCardBlock(
     lastNum: Int,
     busy: Boolean,
     hasAdapter: Boolean,
-    onRunNextStep: (NextStepSpec) -> Unit,
-    onRunDemoNextStep: (NextStepSpec) -> Unit,
+    onPositioned: ((Float) -> Unit)?,
+    onRunNextStep: (NextStepSpec, List<String>, String) -> Unit,
+    onRunDemoNextStep: (NextStepSpec, List<String>, String) -> Unit,
     onSendReply: (List<String>, String) -> Unit
 ) {
     var stepExpanded by remember(step.number, lastNum) { mutableStateOf(isLatest) }
@@ -111,15 +117,21 @@ private fun StepCardBlock(
         if (secondsLeft > 0) { delay(1000); secondsLeft -= 1 }
     }
     val ns = step.result.nextStep
-    val measureOnly = step.number > 1 && step.result.causes.isEmpty() && ns.needed
     val inspectionLines = step.result.manualChecks.filterNot(::isDisclaimerLine)
     val disclaimerLine = step.result.manualChecks.firstOrNull(::isDisclaimerLine)
     val causes = step.result.causes
     val visibleCauses = if (showAllCauses || causes.size <= 3) causes else causes.take(3)
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        StepBanner(step = step, expanded = stepExpanded) { stepExpanded = !stepExpanded }
+    Column(
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.onGloballyPositioned { coords ->
+            onPositioned?.invoke(coords.positionInParent().y)
+        }
+    ) {
+        StepBadgeRow("ШАГ ${step.number}", step.label, expanded = stepExpanded) {
+            stepExpanded = !stepExpanded
+        }
         if (stepExpanded) {
-            if (!measureOnly && step.result.summary.isNotEmpty()) {
+            if (step.result.summary.isNotEmpty()) {
                 Surface(
                     shape = FieldRadius,
                     color = RemDocColors.InputFill,
@@ -137,6 +149,15 @@ private fun StepCardBlock(
                         )
                     }
                 }
+            }
+            if (causes.isNotEmpty()) {
+                Text(
+                    "Вероятные причины (${causes.size})",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = RemDocColors.Muted,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
             }
             visibleCauses.forEachIndexed { idx, cause ->
                 Surface(
@@ -163,44 +184,12 @@ private fun StepCardBlock(
             }
             if (causes.size > 3) {
                 Text(
-                    if (showAllCauses) "Скрыть дополнительные причины" else "Показать все причины (${causes.size})",
+                    if (showAllCauses) "Скрыть дополнительные причины" else "Показать все вероятные причины (${causes.size})",
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.Medium,
                     color = RemDocColors.Primary,
                     modifier = Modifier.clickable { showAllCauses = !showAllCauses }.padding(horizontal = 4.dp, vertical = 2.dp)
                 )
-            }
-            if (isLatest && ns.needed) {
-                Surface(
-                    shape = CardRadius,
-                    color = RemDocColors.Card,
-                    border = BorderStroke(1.dp, RemDocColors.Border),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        if (!measureOnly) {
-                            Text("Контрольный замер", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = RemDocColors.Ink)
-                        }
-                        Text(ns.instruction, fontSize = 13.sp, lineHeight = 18.sp, color = RemDocColors.Ink)
-                        Button(
-                            enabled = !busy,
-                            shape = FieldRadius,
-                            onClick = {
-                                secondsLeft = ns.durationSec
-                                if (hasAdapter) onRunNextStep(ns) else onRunDemoNextStep(ns)
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                when {
-                                    secondsLeft > 0 -> "Запись: $secondsLeft сек"
-                                    busy -> "Идёт запись..."
-                                    else -> "Запись (${ns.durationSec} сек)"
-                                }
-                            )
-                        }
-                    }
-                }
             }
             if (inspectionLines.isNotEmpty()) {
                 Surface(
@@ -221,17 +210,29 @@ private fun StepCardBlock(
                     Text(note, fontSize = 11.sp, lineHeight = 15.sp, color = RemDocColors.Muted, modifier = Modifier.padding(horizontal = 4.dp))
                 }
             }
-            if (isLatest && !measureOnly) {
+            if (isLatest) {
+                val nextNum = step.number + 1
+                val nextTitle = if (ns.needed) "Уточнение и контрольный замер" else "Дополнить или возразить"
+                StepBadgeRow("ШАГ $nextNum", nextTitle)
                 Surface(
                     shape = CardRadius,
                     color = RemDocColors.Card,
                     border = BorderStroke(1.dp, RemDocColors.Border),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Уточнить или возразить", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = RemDocColors.Ink)
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            if (ns.needed) {
+                                "Для шага $nextNum при необходимости напишите возражения или что уже проверяли, затем выполните контрольный замер."
+                            } else {
+                                "Если есть возражения или данные о прошлых проверках, опишите их ниже — разбор будет пересмотрен."
+                            },
+                            fontSize = 12.5.sp,
+                            lineHeight = 17.sp,
+                            color = RemDocColors.Muted
+                        )
                         step.result.followUpQuestions.forEachIndexed { idx, q ->
-                            Text("${idx + 1}. $q", fontSize = 12.5.sp, lineHeight = 17.sp, color = RemDocColors.Muted)
+                            Text("${idx + 1}. $q", fontSize = 12.5.sp, lineHeight = 17.sp, color = RemDocColors.Ink)
                         }
                         OutlinedTextField(
                             value = replyDraft,
@@ -249,12 +250,36 @@ private fun StepCardBlock(
                             maxLines = 6,
                             modifier = Modifier.fillMaxWidth()
                         )
-                        Button(
-                            enabled = !busy && replyDraft.isNotBlank(),
-                            shape = FieldRadius,
-                            onClick = { onSendReply(step.result.followUpQuestions, replyDraft.trim()) },
-                            modifier = Modifier.fillMaxWidth()
-                        ) { Text("Отправить дополнение") }
+                        if (ns.needed) {
+                            HorizontalDivider(color = RemDocColors.Border)
+                            Text(ns.instruction, fontSize = 13.sp, lineHeight = 18.sp, color = RemDocColors.Ink)
+                            Button(
+                                enabled = !busy,
+                                shape = FieldRadius,
+                                onClick = {
+                                    secondsLeft = ns.durationSec
+                                    val note = replyDraft.trim()
+                                    val qs = step.result.followUpQuestions
+                                    if (hasAdapter) onRunNextStep(ns, qs, note) else onRunDemoNextStep(ns, qs, note)
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    when {
+                                        secondsLeft > 0 -> "Запись: $secondsLeft сек"
+                                        busy -> "Идёт запись..."
+                                        else -> "Запись (${ns.durationSec} сек)"
+                                    }
+                                )
+                            }
+                        } else {
+                            Button(
+                                enabled = !busy && replyDraft.isNotBlank(),
+                                shape = FieldRadius,
+                                onClick = { onSendReply(step.result.followUpQuestions, replyDraft.trim()) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("Отправить дополнение") }
+                        }
                     }
                 }
             }
