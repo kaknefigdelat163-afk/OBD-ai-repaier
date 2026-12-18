@@ -56,9 +56,9 @@ private fun StepBadgeRow(
             Text(
                 title,
                 fontSize = 14.sp,
+                lineHeight = 18.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = RemDocColors.Ink,
-                maxLines = 1,
                 modifier = Modifier.weight(1f)
             )
             if (expanded != null) {
@@ -72,9 +72,10 @@ fun ResultCards(
     steps: List<SessionStep>,
     busy: Boolean,
     hasAdapter: Boolean,
+    hasPendingDraft: Boolean,
     onLatestStepPositioned: (Float) -> Unit,
-    onRunNextStep: (NextStepSpec, List<String>, String) -> Unit,
-    onRunDemoNextStep: (NextStepSpec, List<String>, String) -> Unit,
+    onRecordNextStep: (NextStepSpec, List<String>, String) -> Unit,
+    onRecordDemoNextStep: (NextStepSpec, List<String>, String) -> Unit,
     onSendReply: (List<String>, String) -> Unit
 ) {
     if (steps.isEmpty()) return
@@ -88,9 +89,10 @@ fun ResultCards(
                 lastNum = lastNum,
                 busy = busy,
                 hasAdapter = hasAdapter,
+                hasPendingDraft = hasPendingDraft,
                 onPositioned = if (isLatest) onLatestStepPositioned else null,
-                onRunNextStep = onRunNextStep,
-                onRunDemoNextStep = onRunDemoNextStep,
+                onRecordNextStep = onRecordNextStep,
+                onRecordDemoNextStep = onRecordDemoNextStep,
                 onSendReply = onSendReply
             )
         }
@@ -103,9 +105,10 @@ private fun StepCardBlock(
     lastNum: Int,
     busy: Boolean,
     hasAdapter: Boolean,
+    hasPendingDraft: Boolean,
     onPositioned: ((Float) -> Unit)?,
-    onRunNextStep: (NextStepSpec, List<String>, String) -> Unit,
-    onRunDemoNextStep: (NextStepSpec, List<String>, String) -> Unit,
+    onRecordNextStep: (NextStepSpec, List<String>, String) -> Unit,
+    onRecordDemoNextStep: (NextStepSpec, List<String>, String) -> Unit,
     onSendReply: (List<String>, String) -> Unit
 ) {
     var stepExpanded by remember(step.number, lastNum) { mutableStateOf(isLatest) }
@@ -210,9 +213,9 @@ private fun StepCardBlock(
                     Text(note, fontSize = 11.sp, lineHeight = 15.sp, color = RemDocColors.Muted, modifier = Modifier.padding(horizontal = 4.dp))
                 }
             }
-            if (isLatest) {
+            if (isLatest && !hasPendingDraft) {
                 val nextNum = step.number + 1
-                val nextTitle = if (ns.needed) "Уточнение и контрольный замер" else "Дополнить или возразить"
+                val nextTitle = if (ns.needed) "Уточнение и замер" else "Дополнить или возразить"
                 StepBadgeRow("ШАГ $nextNum", nextTitle)
                 Surface(
                     shape = CardRadius,
@@ -223,7 +226,7 @@ private fun StepCardBlock(
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
                             if (ns.needed) {
-                                "Для шага $nextNum при необходимости напишите возражения или что уже проверяли, затем выполните контрольный замер."
+                                "Для шага $nextNum при необходимости напишите возражения или что уже проверяли, затем запишите контрольный замер."
                             } else {
                                 "Если есть возражения или данные о прошлых проверках, опишите их ниже — разбор будет пересмотрен."
                             },
@@ -260,7 +263,7 @@ private fun StepCardBlock(
                                     secondsLeft = ns.durationSec
                                     val note = replyDraft.trim()
                                     val qs = step.result.followUpQuestions
-                                    if (hasAdapter) onRunNextStep(ns, qs, note) else onRunDemoNextStep(ns, qs, note)
+                                    if (hasAdapter) onRecordNextStep(ns, qs, note) else onRecordDemoNextStep(ns, qs, note)
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
