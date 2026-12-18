@@ -1,5 +1,4 @@
 package ru.obdai.scanner
-
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothSocket
@@ -13,20 +12,17 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.util.Locale
 import java.util.UUID
-
 data class PidDef(
     val pid: Int,
     val name: String,
     val unit: String,
     val parse: (List<Int>) -> Double
 )
-
 data class OemDidDef(
     val name: String,
     val cmd: String,
     val expectedPrefix: String
 )
-
 object ObdCatalog {
     val core = listOf(
         PidDef(0x04, "load", "%") { b -> b[0] * 100.0 / 255.0 },
@@ -61,7 +57,17 @@ class Elm327Engine(private val device: BluetoothDevice) {
     private var socket: BluetoothSocket? = null
     private lateinit var input: InputStream
     private lateinit var output: OutputStream
-
+    @SuppressLint("MissingPermission")
+    suspend fun pingAdapter(): Boolean = withContext(Dispatchers.IO) {
+        withTimeoutOrNull(4_000L) {
+            runCatching {
+                val s = device.createRfcommSocketToServiceRecord(sppUuid)
+                s.connect(); socket = s; input = s.inputStream; output = s.outputStream
+                val resp = sendCmd("ATI", 1_500L)
+                resp.contains("ELM") || resp.contains("OBD") || resp.isNotEmpty()
+            }.getOrDefault(false)
+        }.also { runCatching { socket?.close() } } ?: false
+    }
     @SuppressLint("MissingPermission")
     suspend fun scanSnapshot(
         carInfo: String,
@@ -95,7 +101,6 @@ class Elm327Engine(private val device: BluetoothDevice) {
                 }
         } finally { runCatching { socket?.close() } }
     }
-
     @SuppressLint("MissingPermission")
     suspend fun scanSelectedPids(
         carInfo: String,
@@ -138,7 +143,6 @@ class Elm327Engine(private val device: BluetoothDevice) {
                 .put("sensors_key_on", staticSensors)
         } finally { runCatching { socket?.close() } }
     }
-
     @SuppressLint("MissingPermission")
     suspend fun scanCranking(durationSec: Int = 5): JSONObject = withContext(Dispatchers.IO) {
         try {
@@ -162,7 +166,6 @@ class Elm327Engine(private val device: BluetoothDevice) {
                 .put("cam_crank_dtc_after", JSONArray(camCrankDtc))
         } finally { runCatching { socket?.close() } }
     }
-
     @SuppressLint("MissingPermission")
     suspend fun readLiveTable(): List<Triple<String, String, String>> = withContext(Dispatchers.IO) {
         try {
@@ -181,7 +184,6 @@ class Elm327Engine(private val device: BluetoothDevice) {
             }
         } finally { runCatching { socket?.close() } }
     }
-
     @SuppressLint("MissingPermission")
     suspend fun readDtcLists(): Pair<List<String>, List<String>> = withContext(Dispatchers.IO) {
         try {
@@ -189,7 +191,6 @@ class Elm327Engine(private val device: BluetoothDevice) {
             readDtc("03", "43") to readDtc("07", "47")
         } finally { runCatching { socket?.close() } }
     }
-
     @SuppressLint("MissingPermission")
     suspend fun clearDtcs(): Boolean = withContext(Dispatchers.IO) {
         try {
@@ -204,7 +205,6 @@ class Elm327Engine(private val device: BluetoothDevice) {
         s.connect(); socket = s; input = s.inputStream; output = s.outputStream
         listOf("ATZ", "ATE0", "ATL0", "ATS0", "ATH0", "ATSP0").forEach { sendCmd(it) }
     }
-
     private suspend fun recordWindow(activePids: List<PidDef>, durationSec: Int): Triple<JSONArray, JSONObject?, JSONObject?> {
         val buckets = activePids.associate { it.name to mutableListOf<Double>() }
         var minRpm = Double.POSITIVE_INFINITY
@@ -241,7 +241,6 @@ class Elm327Engine(private val device: BluetoothDevice) {
         }
         return Triple(metrics, snapMinRpm, snapMaxRpm)
     }
-
     private suspend fun readOemCamDids(): JSONObject {
         val out = JSONObject()
         for (did in ObdCatalog.oemCamDids) {
@@ -251,7 +250,6 @@ class Elm327Engine(private val device: BluetoothDevice) {
         }
         return out
     }
-
     private suspend fun sendCmd(cmd: String, timeoutMs: Long = 2000L): String =
         withTimeoutOrNull(timeoutMs) {
             withContext(Dispatchers.IO) {
@@ -267,7 +265,6 @@ class Elm327Engine(private val device: BluetoothDevice) {
                 sb.toString().replace(">", "").replace("\r", "").replace("\n", "").trim().uppercase(Locale.US)
             }
         }.orEmpty()
-
     private suspend fun discoverSupportedPids(): Set<Int> {
         val result = mutableSetOf<Int>()
         for (base in listOf(0x00, 0x20, 0x40)) {
@@ -282,7 +279,6 @@ class Elm327Engine(private val device: BluetoothDevice) {
         }
         return result
     }
-
     private suspend fun readFreezeFrame(candidates: List<PidDef>): JSONObject {
         val frame = JSONObject()
         val dtcRaw = sendCmd("0202001", 1200L).replace(" ", "")
@@ -298,7 +294,6 @@ class Elm327Engine(private val device: BluetoothDevice) {
         }
         return frame
     }
-
     private suspend fun readPid(def: PidDef): Double? {
         val cmd = String.format(Locale.US, "01%02X1", def.pid)
         val prefix = String.format(Locale.US, "41%02X", def.pid)
@@ -307,46 +302,32 @@ class Elm327Engine(private val device: BluetoothDevice) {
         val bytes = raw.substring(idx + prefix.length).chunked(2).filter { it.length == 2 }.mapNotNull { it.toIntOrNull(16) }
         return if (bytes.isEmpty()) null else runCatching { def.parse(bytes) }.getOrNull()
     }
-
     private suspend fun readDtc(modeCmd: String, header: String): List<String> {
         val raw = sendCmd(modeCmd).replace(" ", "")
         if (raw.contains("NODATA") || !raw.contains(header)) return emptyList()
         return raw.substringAfter(header).chunked(4).mapNotNull { decodeDtcChunk(it) }.distinct()
     }
-
     private fun decodeDtcChunk(chunk: String): String? {
         if (chunk.length != 4 || chunk == "0000") return null
         val prefixes = arrayOf("P", "C", "B", "U")
         val first = chunk[0].digitToIntOrNull(16) ?: return null
         return "${prefixes[(first shr 2) and 0x03]}${first and 0x03}${chunk.substring(1)}"
     }
-
     private fun ruPidName(id: String): String = when (id) {
-        "load" -> "Расчётная нагрузка"
-        "coolant" -> "Температура ОЖ"
-        "stft_b1" -> "Краткая коррекция Б1"
-        "ltft_b1" -> "Длинная коррекция Б1"
-        "stft_b2" -> "Краткая коррекция Б2"
-        "ltft_b2" -> "Длинная коррекция Б2"
-        "fuel_press" -> "Давление топлива"
-        "map" -> "Давление во впуске"
-        "rpm" -> "Обороты двигателя"
-        "speed" -> "Скорость"
-        "timing" -> "Угол зажигания"
-        "iat" -> "Температура на впуске"
-        "maf" -> "Расход воздуха (MAF)"
-        "throttle" -> "Положение дросселя"
-        "rail_press" -> "Давление в рампе"
-        "fuel_lvl" -> "Уровень топлива"
-        "baro" -> "Атмосферное давление"
-        "ctrl_mod_v" -> "Напряжение ЭБУ"
+        "load" -> "Расчётная нагрузка"; "coolant" -> "Температура ОЖ"
+        "stft_b1" -> "Краткая коррекция Б1"; "ltft_b1" -> "Длинная коррекция Б1"
+        "stft_b2" -> "Краткая коррекция Б2"; "ltft_b2" -> "Длинная коррекция Б2"
+        "fuel_press" -> "Давление топлива"; "map" -> "Давление во впуске"
+        "rpm" -> "Обороты двигателя"; "speed" -> "Скорость"
+        "timing" -> "Угол зажигания"; "iat" -> "Температура на впуске"
+        "maf" -> "Расход воздуха (MAF)"; "throttle" -> "Положение дросселя"
+        "rail_press" -> "Давление в рампе"; "fuel_lvl" -> "Уровень топлива"
+        "baro" -> "Атмосферное давление"; "ctrl_mod_v" -> "Напряжение ЭБУ"
         else -> id
     }
-
     private fun ruUnit(u: String): String = when (u) {
         "C" -> "°C"; "kPa" -> "кПа"; "rpm" -> "об/мин"
         "km/h" -> "км/ч"; "deg" -> "°"; "g/s" -> "г/с"; "V" -> "В"; else -> u
     }
-
     private fun fmt(v: Double): Double = String.format(Locale.US, "%.2f", v).toDouble()
 }
