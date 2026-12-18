@@ -1,98 +1,95 @@
-package ru.obdai.scanner
-import android.Manifest
-import android.annotation.SuppressLint
-import android.bluetooth.BluetoothDevice
-import android.bluetooth.BluetoothManager
-import android.content.pm.PackageManager
-import android.graphics.Color as AndroidColor
-import android.os.Build
-import android.os.Bundle
-import androidx.activity.ComponentActivity
-import androidx.activity.SystemBarStyle
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import org.json.JSONArray
-import org.json.JSONObject
-private val CONDITION_TAGS = listOf(
-    "На холодную", "На горячую", "Под нагрузкой", "После заправки", "После ремонта/ТО"
-)
-class MainActivity : ComponentActivity() {
-    override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+    private fun unwrapRecord(json: JSONObject): DiagResult {
+        return when (json.optString("status")) {
+            "done" -> parseResult(json.getJSONObject("result"))
+            "error" -> throw IOException(json.optString("error").ifBlank { "Ошибка обработки на сервере" })
+            else -> parseResult(json)
+        }
+    }
+    private fun postAnalyze(body: JSONObject): JSONObject {
+        val conn = (URL(ENDPOINT).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 20_000
+            readTimeout = 90_000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+        }
+        try {
+            conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                val msg = runCatching { JSONObject(text).optString("error") }.getOrNull()
+                    ?.takeIf { it.isNotBlank() } ?: "код $code"
+                throw IOException(msg)
+            }
+            return JSONObject(text)
+        } finally {
+            conn.disconnect()
+        }
+    }
+    private fun checkJob(jobId: String): JSONObject {
+        val conn = (URL("$ENDPOINT?id=$jobId").openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 10_000
+            readTimeout = 12_000
+        }
+        try {
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                throw IOException("код $code")
+            }
+            return JSONObject(text)
+        } finally {
+            conn.disconnect()
+        }
+    }
+    private fun parseResult(json: JSONObject): DiagResult {
+        val causesArr = json.optJSONArray("causes") ?: JSONArray()
+        val causes = buildList {
+            for (i in 0 until causesArr.length()) {
+                val item = causesArr.optJSONObject(i) ?: continue
+                val title = item.optString("title").trim()
+                if (title.isNotEmpty()) {
+                    add(CauseItem(title = title, text = item.optString("text").trim()))
+                }
+            }
+        }
+        val nsObj = json.optJSONObject("next_step") ?: JSONObject()
+        val pidsArr = nsObj.optJSONArray("pids") ?: JSONArray()
+        val pids = buildList {
+            for (i in 0 until pidsArr.length()) {
+                val p = pidsArr.optString(i).trim()
+                if (p.isNotEmpty()) add(p)
+            }
+        }
+        val nextStep = NextStepSpec(
+            needed = nsObj.optBoolean("needed", false),
+            buttonText = nsObj.optString("button_text", "Запись").ifBlank { "Запись" },
+            instruction = nsObj.optString("instruction").trim(),
+            durationSec = nsObj.optInt("duration_sec", 15).coerceIn(5, 30),
+            pids = pids
         )
-        super.onCreate(savedInstanceState)
-        setContent { RemDocTheme { ScannerScreen() } }
+        return DiagResult(
+            summary = json.optString("summary").trim(),
+            causes = causes,
+            nextStep = nextStep,
+            followUpQuestions = json.optJSONArray("follow_up_questions").toStringList(),
+            manualChecks = json.optJSONArray("manual_checks").toStringList()
+        )
+    }
+    private fun JSONArray?.toStringList(): List<String> {
+        if (this == null) return emptyList()
+        return buildList {
+            for (i in 0 until length()) {
+                val s = optString(i).trim()
+                if (s.isNotEmpty()) add(s)
+            }
+        }
     }
 }
-@SuppressLint("MissingPermission")
-@Composable
-private fun ScannerScreen() {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val scrollState = rememberScrollState()
-    val prefs = remember { context.getSharedPreferences("remdoc_prefs", 0) }
-    var activeTab by remember { mutableIntStateOf(0) }
-    var showWelcome by remember { mutableStateOf(!prefs.getBoolean("hide_welcome", false)) }
-    var dontShowAgain by remember { mutableStateOf(false) }
-    var showConnectHelp by remember { mutableStateOf(false) }
-    var devices by remember { mutableStateOf<List<BluetoothDevice>>(emptyList()) }
-    var selectedAddress by remember { mutableStateOf(prefs.getString("last_bt_addr", null)) }
-    var devicesExpanded by remember { mutableStateOf(false) }
-    var noStartMode by remember { mutableStateOf(false) }
-    var selectedTags by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var erasedArchive by remember {
-        val saved = prefs.getString("erased_dtcs", "").orEmpty()
-        mutableStateOf(if (saved.isBlank()) emptyList() else saved.split(",").filter { it.isNotBlank() })
-    }
-    var includeErased by remember { mutableStateOf(false) }
-    var ignitionSnap by remember { mutableStateOf<JSONObject?>(null) }
-    var lastSnap by remember { mutableStateOf<JSONObject?>(null) }
-    var carInfo by remember { mutableStateOf(prefs.getString("car_info", "") ?: "") }
-    var symptom by remember { mutableStateOf(prefs.getString("symptom", "") ?: "") }
-    var statusText by remember { mutableStateOf("") }
-    var steps by remember { mutableStateOf<List<SessionStep>>(emptyList()) }
-    var latestStepY by remember { mutableFloatStateOf(0f) }
-    var historyJson by remember { mutableStateOf(JSONArray()) }
-    var rawJson by remember { mutableStateOf("") }
-    var showLog by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
-    var analyzing by remember { mutableStateOf(false) }
-    var mainTimerSec by remember { mutableIntStateOf(0) }
-    var crankTimerSec by remember { mutableIntStateOf(0) }
-    val selected = devices.firstOrNull { it.address == selectedAddress }
-    val inputsLocked = steps.isNotEmpty() || busy
-    val lowerSymptom = symptom.lowercase()
-    val focusLoad = "Под нагрузкой" in selectedTags ||
-        listOf("разгон", "тяг", "обгон", "горк", "на ходу").any { it in lowerSymptom }
     LaunchedEffect(mainTimerSec) {
         if (mainTimerSec > 0) { delay(1000); mainTimerSec -= 1 }
     }
@@ -108,7 +105,16 @@ private fun ScannerScreen() {
     fun resetSession() {
         steps = emptyList(); historyJson = JSONArray(); selectedTags = emptySet()
         lastSnap = null; ignitionSnap = null; rawJson = ""; showLog = false; statusText = ""
-        mainTimerSec = 0; crankTimerSec = 0; latestStepY = 0f
+        serverOffline = false; mainTimerSec = 0; crankTimerSec = 0; latestStepY = 0f
+    }
+    suspend fun ensureServerOnline(): Boolean {
+        checkingNet = true
+        statusText = "Проверяю связь с сервером..."
+        val ok = AiClient.pingServer()
+        checkingNet = false
+        serverOffline = !ok
+        if (!ok) statusText = ""
+        return ok
     }
     fun buildSymptomPrefix(): String =
         if (selectedTags.isEmpty()) "" else "[Условия: " + selectedTags.joinToString(", ") + "] "
@@ -230,9 +236,12 @@ private fun ScannerScreen() {
                                     shape = RoundedCornerShape(50),
                                     modifier = Modifier.clickable(enabled = !busy) {
                                         busy = true; showLog = false
-                                        val snap = buildDemoSnapshot(carInfo, if (focusLoad) 20 else 15)
-                                        rawJson = snap.toString(2); statusText = "Готовлю демо-снимок..."
-                                        sendToAi("Первичная проверка", "", "раз в неделю P0093", snap)
+                                        scope.launch {
+                                            if (!ensureServerOnline()) { busy = false; return@launch }
+                                            val snap = buildDemoSnapshot(carInfo, if (focusLoad) 20 else 15)
+                                            rawJson = snap.toString(2); statusText = "Готовлю демо-снимок..."
+                                            sendToAi("Первичная проверка", "", "раз в неделю P0093", snap)
+                                        }
                                     }
                                 ) {
                                     Text("Демо", Modifier.padding(horizontal = 12.dp, vertical = 6.dp), style = MaterialTheme.typography.labelMedium, color = Color.White)
@@ -359,13 +368,33 @@ private fun ScannerScreen() {
                             }
                         }
                     }
+                    if (serverOffline) {
+                        Surface(
+                            shape = CardRadius,
+                            color = Color(0xFFFEF2F2),
+                            border = BorderStroke(1.dp, Color(0xFFFECACA)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Нет связи с сервером анализа", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF991B1B))
+                                Text("Проверьте мобильный интернет, Wi-Fi или сетевые настройки подключения и попробуйте снова.", fontSize = 12.5.sp, lineHeight = 17.sp, color = Color(0xFF7F1D1D))
+                                OutlinedButton(
+                                    enabled = !busy && !checkingNet,
+                                    shape = FieldRadius,
+                                    onClick = { scope.launch { if (ensureServerOnline()) statusText = "Связь с сервером восстановлена." } },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { Text(if (checkingNet) "Проверяю..." else "Проверить связь") }
+                            }
+                        }
+                    }
                     if (steps.isEmpty()) {
                         if (noStartMode) {
                             Button(enabled = !busy && selected != null, shape = FieldRadius, onClick = {
                                 val dev = selected ?: return@Button
                                 busy = true; rawJson = ""; showLog = false; ignitionSnap = null
-                                statusText = "Опрашиваю датчики на зажигании..."
                                 scope.launch {
+                                    if (!ensureServerOnline()) { busy = false; return@launch }
+                                    statusText = "Опрашиваю датчики на зажигании..."
                                     runCatching { Elm327Engine(dev).scanIgnitionOnly(carInfo.ifBlank { "не указано" }) }
                                         .onSuccess { ignitionSnap = it; rawJson = it.toString(2); statusText = "Готово. Выбери действие ниже." }
                                         .onFailure { statusText = "Ошибка: ${it.message}" }
@@ -375,8 +404,10 @@ private fun ScannerScreen() {
                             ignitionSnap?.let { stage1 ->
                                 Button(enabled = !busy && selected != null, shape = FieldRadius, onClick = {
                                     val dev = selected ?: return@Button
-                                    busy = true; crankTimerSec = 5; showLog = false; statusText = "Крути стартером 5 секунд..."
+                                    busy = true; showLog = false
                                     scope.launch {
+                                        if (!ensureServerOnline()) { busy = false; return@launch }
+                                        crankTimerSec = 5; statusText = "Крути стартером 5 секунд..."
                                         runCatching {
                                             JSONObject().put("mode", "no_start_full").put("ignition_stage", stage1)
                                                 .put("crank_stage", Elm327Engine(dev).scanCranking(5))
@@ -389,16 +420,22 @@ private fun ScannerScreen() {
                                     Text(if (crankTimerSec > 0) "Прокрутка: $crankTimerSec сек" else "Покрутить стартером 5 сек")
                                 }
                                 OutlinedButton(enabled = !busy, shape = FieldRadius, onClick = {
-                                    busy = true; showLog = false; rawJson = stage1.toString(2); statusText = "Готовлю данные..."
-                                    sendToAi("Без прокрутки", "[Не заводится, стартер не крутит] ", "нет прокрутки", stage1)
+                                    busy = true; showLog = false; rawJson = stage1.toString(2)
+                                    scope.launch {
+                                        if (!ensureServerOnline()) { busy = false; return@launch }
+                                        statusText = "Готовлю данные..."
+                                        sendToAi("Без прокрутки", "[Не заводится, стартер не крутит] ", "нет прокрутки", stage1)
+                                    }
                                 }, modifier = Modifier.fillMaxWidth()) { Text("Стартер не крутит — разобрать") }
                             }
                         } else {
                             val dur = if (focusLoad) 20 else 15
                             Button(enabled = !busy && selected != null, shape = FieldRadius, onClick = {
                                 val dev = selected ?: return@Button
-                                busy = true; mainTimerSec = dur; rawJson = ""; showLog = false; statusText = "Снимаю параметры ($dur сек)..."
+                                busy = true; rawJson = ""; showLog = false
                                 scope.launch {
+                                    if (!ensureServerOnline()) { busy = false; return@launch }
+                                    mainTimerSec = dur; statusText = "Снимаю параметры ($dur сек)..."
                                     runCatching { Elm327Engine(dev).scanSnapshot(carInfo.ifBlank { "не указано" }, dur, focusLoad) }
                                         .onSuccess { rawJson = it.toString(2); sendToAi("Первичная проверка", "", "общая проверка", it) }
                                         .onFailure { mainTimerSec = 0; statusText = "Ошибка: ${it.message}"; busy = false }
@@ -408,7 +445,7 @@ private fun ScannerScreen() {
                             }
                         }
                     }
-                    if (busy) {
+                    if (busy && !checkingNet) {
                         AnalysisProgressCard(active = analyzing, fallbackText = statusText)
                     } else if (statusText.isNotEmpty()) {
                         Text(statusText, style = MaterialTheme.typography.bodySmall, color = RemDocColors.Muted)
@@ -418,9 +455,11 @@ private fun ScannerScreen() {
                         onLatestStepPositioned = { y -> latestStepY = y },
                         onRunNextStep = { ns, qs, answer ->
                             val dev = selected ?: return@ResultCards
-                            busy = true; showLog = false; statusText = ns.instruction.ifBlank { "Записываю контрольный замер..." }
+                            busy = true; showLog = false
                             val replyNote = formatReplyNote(qs, answer)
                             scope.launch {
+                                if (!ensureServerOnline()) { busy = false; return@launch }
+                                statusText = ns.instruction.ifBlank { "Записываю контрольный замер..." }
                                 runCatching { Elm327Engine(dev).scanSelectedPids(carInfo.ifBlank { "не указано" }, ns.pids, ns.durationSec) }
                                     .onSuccess { rawJson = it.toString(2); sendToAi("Контрольный замер", replyNote + "[Шаг: ${ns.buttonText}] ", "уточнение", it) }
                                     .onFailure { statusText = "Ошибка: ${it.message}"; busy = false }
@@ -429,14 +468,21 @@ private fun ScannerScreen() {
                         onRunDemoNextStep = { ns, qs, answer ->
                             busy = true; showLog = false
                             val replyNote = formatReplyNote(qs, answer)
-                            val snap = buildDemoSnapshot(carInfo, ns.durationSec)
-                            rawJson = snap.toString(2); statusText = "Выполняю шаг: ${ns.buttonText}..."
-                            sendToAi("Контрольный замер", replyNote + "[Шаг: ${ns.buttonText}] ", "уточнение", snap)
+                            scope.launch {
+                                if (!ensureServerOnline()) { busy = false; return@launch }
+                                val snap = buildDemoSnapshot(carInfo, ns.durationSec)
+                                rawJson = snap.toString(2); statusText = "Выполняю шаг: ${ns.buttonText}..."
+                                sendToAi("Контрольный замер", replyNote + "[Шаг: ${ns.buttonText}] ", "уточнение", snap)
+                            }
                         },
                         onSendReply = { qs, answer ->
                             val snap = lastSnap ?: return@ResultCards
-                            busy = true; showLog = false; statusText = "Пересматриваю разбор с учётом дополнений..."
-                            sendToAi("Дополнение владельца", formatReplyNote(qs, answer), "уточнение", snap)
+                            busy = true; showLog = false
+                            scope.launch {
+                                if (!ensureServerOnline()) { busy = false; return@launch }
+                                statusText = "Пересматриваю разбор с учётом дополнений..."
+                                sendToAi("Дополнение владельца", formatReplyNote(qs, answer), "уточнение", snap)
+                            }
                         }
                     )
                     if (rawJson.isNotEmpty()) {
