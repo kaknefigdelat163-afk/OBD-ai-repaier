@@ -1,4 +1,5 @@
 package ru.obdai.scanner
+
 import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothDevice
@@ -42,11 +43,16 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
+
 private val CONDITION_TAGS = listOf(
     "На холодную", "На горячую", "Под нагрузкой", "После заправки", "После ремонта/ТО"
 )
 private val FUEL_TYPES = listOf("Бензин", "Дизель", "Газ / ГБО", "Гибрид")
+
 private data class ScanDraft(
     val stepLabel: String,
     val note: String,
@@ -56,6 +62,7 @@ private data class ScanDraft(
     val snapJson: String,
     val summaryLine: String
 )
+
 private fun summarizeSnapshot(snap: JSONObject): String {
     val dur = snap.optInt("window_sec", 0)
     val metrics = snap.optJSONArray("metrics")
@@ -72,6 +79,7 @@ private fun summarizeSnapshot(snap: JSONObject): String {
     }
     return if (dur > 0) "Замер $dur сек$rpmText" else "Снимок датчиков готов"
 }
+
 private fun validateCarAndFuel(car: String, fuel: String): String? {
     val clean = car.trim()
     if (clean.length < 3) return "Укажите марку, модель и объём или код двигателя (например: Nissan Pathfinder 2.5)."
@@ -88,6 +96,8 @@ private fun validateCarAndFuel(car: String, fuel: String): String? {
     return null
 }
 
+private fun currentDateTimeLabel(): String =
+    SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()).format(Date())
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
@@ -97,6 +107,7 @@ class MainActivity : ComponentActivity() {
         setContent { RemDocTheme { ScannerScreen() } }
     }
 }
+
 @SuppressLint("MissingPermission")
 @Composable
 private fun ScannerScreen() {
@@ -109,6 +120,10 @@ private fun ScannerScreen() {
     var showWallet by remember { mutableStateOf(false) }
     var walletState by remember { mutableStateOf<WalletState?>(null) }
     var showLowBalanceDialog by remember { mutableStateOf(false) }
+    var savedHistory by remember {
+        mutableStateOf(DiagHistoryStore.load(prefs.getString("diag_history_json", "").orEmpty()))
+    }
+    var openedHistoryId by remember { mutableStateOf<String?>(null) }
     var showWelcome by remember { mutableStateOf(!prefs.getBoolean("hide_welcome", false)) }
     var dontShowAgain by remember { mutableStateOf(false) }
     var showConnectHelp by remember { mutableStateOf(false) }
@@ -171,6 +186,23 @@ private fun ScannerScreen() {
     val lowerSymptom = symptom.lowercase()
     val focusLoad = "Под нагрузкой" in selectedTags ||
         listOf("разгон", "тяг", "обгон", "горк", "на ходу").any { it in lowerSymptom }
+    fun persistHistory(updated: List<SavedDiagRecord>) {
+        savedHistory = updated.take(30)
+        prefs.edit().putString("diag_history_json", DiagHistoryStore.serialize(savedHistory)).apply()
+    }
+
+    fun recordSessionStep(sid: String, carLabel: String, problemText: String, updatedSteps: List<SessionStep>) {
+        val existing = savedHistory.firstOrNull { it.sessionId == sid }
+        val item = SavedDiagRecord(
+            sessionId = sid,
+            date = existing?.date ?: currentDateTimeLabel(),
+            car = existing?.car?.ifBlank { carLabel } ?: carLabel,
+            symptom = existing?.symptom?.ifBlank { problemText } ?: problemText,
+            steps = updatedSteps
+        )
+        persistHistory(listOf(item) + savedHistory.filterNot { it.sessionId == sid })
+    }
+
     fun saveDraft(draft: ScanDraft?) {
         pendingDraft = draft
         if (draft == null) {
@@ -196,6 +228,7 @@ private fun ScannerScreen() {
             prefs.edit().putString("saved_draft_json", o.toString()).putString("active_session_id", sessionId).apply()
         }
     }
+
     suspend fun refreshServerAndWallet() {
         checkingNet = true
         val ok = AiClient.pingServer()
@@ -205,6 +238,7 @@ private fun ScannerScreen() {
             runCatching { AiClient.fetchWallet(deviceId) }.onSuccess { walletState = it }
         }
     }
+
     suspend fun verifyAdapter(dev: BluetoothDevice?) {
         if (dev == null) { adapterOnline = null; return }
         checkingAdapter = true
@@ -212,6 +246,7 @@ private fun ScannerScreen() {
         adapterOnline = ok
         checkingAdapter = false
     }
+
     LaunchedEffect(Unit) {
         refreshServerAndWallet()
     }
@@ -235,10 +270,12 @@ private fun ScannerScreen() {
         prefs.edit().putString("active_session_id", sessionId).apply()
         saveDraft(null)
     }
+
     fun fullCarLabel(): String {
         val base = carInfo.trim()
         return if (fuelType.isBlank() || fuelType.lowercase() in base.lowercase()) base else "$base ($fuelType)"
     }
+
     fun checkCarValid(): Boolean {
         val err = validateCarAndFuel(carInfo, fuelType)
         carError = err
@@ -248,14 +285,17 @@ private fun ScannerScreen() {
         }
         return true
     }
+
     fun buildSymptomPrefix(): String =
         if (selectedTags.isEmpty()) "" else "[Условия: " + selectedTags.joinToString(", ") + "] "
+
     fun formatReplyNote(questions: List<String>, answer: String): String {
         val clean = answer.trim()
         if (clean.isEmpty()) return ""
         val qPart = if (questions.isEmpty()) "" else "Вопросы: " + questions.joinToString("; ") + ". "
         return "[" + qPart + "Возражения и дополнения владельца: " + clean + "] "
     }
+
     fun loadPaired() {
         val bonded = context.getSystemService(BluetoothManager::class.java)
             ?.adapter?.bondedDevices?.toList().orEmpty().sortedBy { it.name ?: it.address }
@@ -274,9 +314,11 @@ private fun ScannerScreen() {
             statusText = "Спаренные адаптеры не найдены."
         }
     }
+
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) loadPaired() else statusText = "Нужно разрешение Bluetooth."
     }
+
     fun requestDevices() {
         val need = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
@@ -292,17 +334,28 @@ private fun ScannerScreen() {
         }
         lastSnap = payload
         analyzing = true
+        val activeSid = sessionId
+        val activeCar = fullCarLabel()
+        val activeProblem = symptom.trim()
         val fullQuery = buildSymptomPrefix() + note + symptom.ifBlank { fallback }
         scope.launch {
-            runCatching { AiClient.analyze(deviceId, sessionId, fullQuery, payload, historyJson) }
+            runCatching { AiClient.analyze(deviceId, activeSid, fullQuery, payload, historyJson) }
                 .onSuccess { res ->
                     serverOnline = true
                     if (clearDraftOnSuccess) saveDraft(null)
-                    res.balanceAfter?.let { bal ->
-                        walletState = WalletState(bal, walletState?.price ?: 49, walletState?.tx.orEmpty())
+                    val curWallet = walletState
+                    if (res.balanceAfter != null || res.isVip) {
+                        walletState = WalletState(
+                            balance = res.balanceAfter ?: (curWallet?.balance ?: 49),
+                            price = curWallet?.price ?: 49,
+                            isVip = res.isVip,
+                            tx = curWallet?.tx.orEmpty()
+                        )
                     }
                     val num = steps.size + 1
-                    steps = steps + SessionStep(num, label, res)
+                    val updatedSteps = steps + SessionStep(num, label, res)
+                    steps = updatedSteps
+                    recordSessionStep(activeSid, activeCar, activeProblem, updatedSteps)
                     historyJson = JSONArray(historyJson.toString()).put(
                         JSONObject().put("step", num).put("mode", label).put("summary", res.summary)
                     )
@@ -311,7 +364,7 @@ private fun ScannerScreen() {
                 }
                 .onFailure { err ->
                     if (err is InsufficientFundsException) {
-                        walletState = WalletState(err.currentBalance, walletState?.price ?: 49, walletState?.tx.orEmpty())
+                        walletState = WalletState(err.currentBalance, walletState?.price ?: 49, false, walletState?.tx.orEmpty())
                         showLowBalanceDialog = true
                         statusText = ""
                     } else {
@@ -328,7 +381,7 @@ private fun ScannerScreen() {
             text = {
                 Text(
                     "На счёте ${walletState?.balance ?: 0} ₽, а для новой диагностики нужно ${walletState?.price ?: 49} ₽. " +
-                        "Ваш записанный замер сохранён — откройте кошелёк, пополните баланс и отправьте его без повторного подключения к авто.",
+                        "Ваш записанный замер сохранён — откройте кошелёк, пополните баланс или введите промокод и отправьте его без повторного подключения к авто.",
                     style = MaterialTheme.typography.bodySmall
                 )
             },
@@ -348,8 +401,10 @@ private fun ScannerScreen() {
         }, { showWelcome = false })
     }
     if (showConnectHelp) ConnectHelpDialog { showConnectHelp = false }
+
     val navItems = listOf(
         "Разбор" to R.drawable.ic_nav_diag,
+        "История" to R.drawable.ic_nav_params,
         "Датчики" to R.drawable.ic_nav_params,
         "Ошибки" to R.drawable.ic_nav_dtc,
         "Ещё" to R.drawable.ic_nav_more
@@ -361,7 +416,9 @@ private fun ScannerScreen() {
         adapterOnline == true -> "Готов к диагностике"
         else -> "Подключи ELM327"
     }
-        Scaffold(
+    val isVip = walletState?.isVip == true
+
+    Scaffold(
         containerColor = RemDocColors.Background,
         modifier = Modifier.fillMaxSize().imePadding(),
         topBar = {
@@ -399,11 +456,11 @@ private fun ScannerScreen() {
                                 modifier = Modifier.clickable { showWallet = !showWallet }
                             ) {
                                 Text(
-                                    "${walletState?.balance ?: 49} ₽",
+                                    if (isVip) "VIP" else "${walletState?.balance ?: 49} ₽",
                                     Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = Color(0xFF93C5FD)
+                                    color = if (isVip) Color(0xFF4ADE80) else Color(0xFF93C5FD)
                                 )
                             }
                             if (!showWallet && activeTab == 0 && (steps.isNotEmpty() || pendingDraft != null)) {
@@ -440,6 +497,7 @@ private fun ScannerScreen() {
                             }
                         }
                     }
+
                     Row(
                         Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -471,7 +529,7 @@ private fun ScannerScreen() {
                             )
                         }
                     }
-                    if (!showWallet && activeTab != 3) {
+                    if (!showWallet && activeTab != 1 && activeTab != 4) {
                         Surface(color = Color.White.copy(alpha = 0.12f), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
@@ -540,7 +598,11 @@ private fun ScannerScreen() {
                 navItems.forEachIndexed { idx, (label, iconRes) ->
                     NavigationBarItem(
                         selected = !showWallet && activeTab == idx,
-                        onClick = { showWallet = false; activeTab = idx },
+                        onClick = {
+                            showWallet = false
+                            if (idx != 1) openedHistoryId = null
+                            activeTab = idx
+                        },
                         icon = { Icon(painterResource(iconRes), contentDescription = label) },
                         label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     )
@@ -553,16 +615,31 @@ private fun ScannerScreen() {
                 .verticalScroll(scrollState).padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+
             if (showWallet) {
                 WalletScreen(
                     deviceId = deviceId,
                     wallet = walletState,
+                    savedSessionIds = savedHistory.map { it.sessionId }.toSet(),
+                    onOpenSavedSession = { sid ->
+                        showWallet = false
+                        openedHistoryId = sid
+                        activeTab = 1
+                    },
                     onWalletUpdated = { walletState = it },
                     onBack = { showWallet = false }
                 )
             } else when (activeTab) {
-                1 -> LiveParamsTab(selected, busy) { busy = it }
-                2 -> DtcTab(
+                1 -> HistoryTab(
+                    records = savedHistory,
+                    openedSessionId = openedHistoryId,
+                    onSelectSession = { openedHistoryId = it },
+                    onDeleteSession = { delId ->
+                        persistHistory(savedHistory.filterNot { it.sessionId == delId })
+                    }
+                )
+                2 -> LiveParamsTab(selected, busy) { busy = it }
+                3 -> DtcTab(
                     device = selected, busy = busy,
                     erasedArchive = erasedArchive, includeErased = includeErased,
                     onToggleIncludeErased = { includeErased = it },
@@ -573,7 +650,7 @@ private fun ScannerScreen() {
                     },
                     onBusyChange = { busy = it }
                 )
-                3 -> MoreTab(
+                4 -> MoreTab(
                     deviceId = deviceId,
                     lastRawLog = rawJson,
                     walletBalance = walletState?.balance ?: 49,
