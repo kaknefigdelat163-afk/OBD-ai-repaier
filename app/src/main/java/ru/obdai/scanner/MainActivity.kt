@@ -52,6 +52,7 @@ class MainActivity : ComponentActivity() {
 private fun ScannerScreen() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val scrollState = rememberScrollState()
     val prefs = remember { context.getSharedPreferences("remdoc_prefs", 0) }
     var activeTab by remember { mutableIntStateOf(0) }
     var showWelcome by remember { mutableStateOf(!prefs.getBoolean("hide_welcome", false)) }
@@ -90,6 +91,11 @@ private fun ScannerScreen() {
     }
     LaunchedEffect(crankTimerSec) {
         if (crankTimerSec > 0) { delay(1000); crankTimerSec -= 1 }
+    }
+    LaunchedEffect(steps.size) {
+        if (steps.isNotEmpty() && activeTab == 0) {
+            scrollState.animateScrollTo(scrollState.maxValue)
+        }
     }
     fun resetSession() {
         steps = emptyList(); historyJson = JSONArray(); selectedTags = emptySet()
@@ -137,7 +143,7 @@ private fun ScannerScreen() {
                     historyJson = JSONArray(historyJson.toString()).put(
                         JSONObject().put("step", num).put("mode", label).put("summary", res.summary)
                     )
-                    statusText = "Разбор готов (шаг $num)."
+                    statusText = ""
                 }
                 .onFailure { statusText = "Нет связи с сервером (${it.message})." }
             analyzing = false; busy = false
@@ -180,7 +186,7 @@ private fun ScannerScreen() {
     ) { innerPadding ->
         Column(
             Modifier.fillMaxSize().padding(innerPadding)
-                .verticalScroll(rememberScrollState()).padding(16.dp),
+                .verticalScroll(scrollState).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Box(
@@ -226,7 +232,7 @@ private fun ScannerScreen() {
                                         busy = true; showLog = false
                                         val snap = buildDemoSnapshot(carInfo, if (focusLoad) 20 else 15)
                                         rawJson = snap.toString(2); statusText = "Готовлю демо-снимок..."
-                                        sendToAi("Демо-проверка", "", "раз в неделю P0093", snap)
+                                        sendToAi("Первичная проверка", "", "раз в неделю P0093", snap)
                                     }
                                 ) {
                                     Text("Демо", Modifier.padding(horizontal = 12.dp, vertical = 6.dp), style = MaterialTheme.typography.labelMedium, color = Color.White)
@@ -334,51 +340,53 @@ private fun ScannerScreen() {
                             }
                         }
                     }
-                    if (noStartMode) {
-                        Button(enabled = !busy && selected != null, shape = FieldRadius, onClick = {
-                            val dev = selected ?: return@Button
-                            busy = true; rawJson = ""; showLog = false; ignitionSnap = null
-                            statusText = "Опрашиваю датчики на зажигании..."
-                            scope.launch {
-                                runCatching { Elm327Engine(dev).scanIgnitionOnly(carInfo.ifBlank { "не указано" }) }
-                                    .onSuccess { ignitionSnap = it; rawJson = it.toString(2); statusText = "Готово. Выбери действие ниже." }
-                                    .onFailure { statusText = "Ошибка: ${it.message}" }
-                                busy = false
-                            }
-                        }, modifier = Modifier.fillMaxWidth().height(50.dp)) { Text(if (busy) "Идёт опрос..." else "Опросить на зажигании") }
-                        ignitionSnap?.let { stage1 ->
+                    if (steps.isEmpty()) {
+                        if (noStartMode) {
                             Button(enabled = !busy && selected != null, shape = FieldRadius, onClick = {
                                 val dev = selected ?: return@Button
-                                busy = true; crankTimerSec = 5; showLog = false; statusText = "Крути стартером 5 секунд..."
+                                busy = true; rawJson = ""; showLog = false; ignitionSnap = null
+                                statusText = "Опрашиваю датчики на зажигании..."
                                 scope.launch {
-                                    runCatching {
-                                        JSONObject().put("mode", "no_start_full").put("ignition_stage", stage1)
-                                            .put("crank_stage", Elm327Engine(dev).scanCranking(5))
-                                    }.onSuccess { c ->
-                                        rawJson = c.toString(2)
-                                        sendToAi("Прокрутка стартером", "[Не заводится, стартер крутит] ", "не запускается", c)
-                                    }.onFailure { crankTimerSec = 0; statusText = "Ошибка: ${it.message}"; busy = false }
+                                    runCatching { Elm327Engine(dev).scanIgnitionOnly(carInfo.ifBlank { "не указано" }) }
+                                        .onSuccess { ignitionSnap = it; rawJson = it.toString(2); statusText = "Готово. Выбери действие ниже." }
+                                        .onFailure { statusText = "Ошибка: ${it.message}" }
+                                    busy = false
+                                }
+                            }, modifier = Modifier.fillMaxWidth().height(50.dp)) { Text(if (busy) "Идёт опрос..." else "Опросить на зажигании") }
+                            ignitionSnap?.let { stage1 ->
+                                Button(enabled = !busy && selected != null, shape = FieldRadius, onClick = {
+                                    val dev = selected ?: return@Button
+                                    busy = true; crankTimerSec = 5; showLog = false; statusText = "Крути стартером 5 секунд..."
+                                    scope.launch {
+                                        runCatching {
+                                            JSONObject().put("mode", "no_start_full").put("ignition_stage", stage1)
+                                                .put("crank_stage", Elm327Engine(dev).scanCranking(5))
+                                        }.onSuccess { c ->
+                                            rawJson = c.toString(2)
+                                            sendToAi("Прокрутка стартером", "[Не заводится, стартер крутит] ", "не запускается", c)
+                                        }.onFailure { crankTimerSec = 0; statusText = "Ошибка: ${it.message}"; busy = false }
+                                    }
+                                }, modifier = Modifier.fillMaxWidth().height(50.dp)) {
+                                    Text(if (crankTimerSec > 0) "Прокрутка: $crankTimerSec сек" else "Покрутить стартером 5 сек")
+                                }
+                                OutlinedButton(enabled = !busy, shape = FieldRadius, onClick = {
+                                    busy = true; showLog = false; rawJson = stage1.toString(2); statusText = "Готовлю данные..."
+                                    sendToAi("Без прокрутки", "[Не заводится, стартер не крутит] ", "нет прокрутки", stage1)
+                                }, modifier = Modifier.fillMaxWidth()) { Text("Стартер не крутит — разобрать") }
+                            }
+                        } else {
+                            val dur = if (focusLoad) 20 else 15
+                            Button(enabled = !busy && selected != null, shape = FieldRadius, onClick = {
+                                val dev = selected ?: return@Button
+                                busy = true; mainTimerSec = dur; rawJson = ""; showLog = false; statusText = "Снимаю параметры ($dur сек)..."
+                                scope.launch {
+                                    runCatching { Elm327Engine(dev).scanSnapshot(carInfo.ifBlank { "не указано" }, dur, focusLoad) }
+                                        .onSuccess { rawJson = it.toString(2); sendToAi("Первичная проверка", "", "общая проверка", it) }
+                                        .onFailure { mainTimerSec = 0; statusText = "Ошибка: ${it.message}"; busy = false }
                                 }
                             }, modifier = Modifier.fillMaxWidth().height(50.dp)) {
-                                Text(if (crankTimerSec > 0) "Прокрутка: $crankTimerSec сек" else "Покрутить стартером 5 сек")
+                                Text(if (mainTimerSec > 0) "Запись: $mainTimerSec сек" else if (busy) "Идёт проверка..." else "Проверить автомобиль")
                             }
-                            OutlinedButton(enabled = !busy, shape = FieldRadius, onClick = {
-                                busy = true; showLog = false; rawJson = stage1.toString(2); statusText = "Готовлю данные..."
-                                sendToAi("Без прокрутки", "[Не заводится, стартер не крутит] ", "нет прокрутки", stage1)
-                            }, modifier = Modifier.fillMaxWidth()) { Text("Стартер не крутит — разобрать") }
-                        }
-                    } else {
-                        val dur = if (focusLoad) 20 else 15
-                        Button(enabled = !busy && selected != null, shape = FieldRadius, onClick = {
-                            val dev = selected ?: return@Button
-                            busy = true; mainTimerSec = dur; rawJson = ""; showLog = false; statusText = "Снимаю параметры ($dur сек)..."
-                            scope.launch {
-                                runCatching { Elm327Engine(dev).scanSnapshot(carInfo.ifBlank { "не указано" }, dur, focusLoad) }
-                                    .onSuccess { rawJson = it.toString(2); sendToAi("Первичная проверка", "", "общая проверка", it) }
-                                    .onFailure { mainTimerSec = 0; statusText = "Ошибка: ${it.message}"; busy = false }
-                            }
-                        }, modifier = Modifier.fillMaxWidth().height(50.dp)) {
-                            Text(if (mainTimerSec > 0) "Запись: $mainTimerSec сек" else if (busy) "Идёт проверка..." else "Проверить автомобиль")
                         }
                     }
                     if (busy) {
@@ -393,7 +401,7 @@ private fun ScannerScreen() {
                             busy = true; showLog = false; statusText = ns.instruction.ifBlank { "Записываю следующий шаг..." }
                             scope.launch {
                                 runCatching { Elm327Engine(dev).scanSelectedPids(carInfo.ifBlank { "не указано" }, ns.pids, ns.durationSec) }
-                                    .onSuccess { rawJson = it.toString(2); sendToAi(ns.buttonText, "[Шаг: ${ns.buttonText}] ", "уточнение", it) }
+                                    .onSuccess { rawJson = it.toString(2); sendToAi("Контрольный замер", "[Шаг: ${ns.buttonText}] ", "уточнение", it) }
                                     .onFailure { statusText = "Ошибка: ${it.message}"; busy = false }
                             }
                         },
@@ -401,7 +409,7 @@ private fun ScannerScreen() {
                             busy = true; showLog = false
                             val snap = buildDemoSnapshot(carInfo, ns.durationSec)
                             rawJson = snap.toString(2); statusText = "Выполняю шаг: ${ns.buttonText}..."
-                            sendToAi(ns.buttonText, "[Шаг: ${ns.buttonText}] ", "уточнение", snap)
+                            sendToAi("Контрольный замер", "[Шаг: ${ns.buttonText}] ", "уточнение", snap)
                         },
                         onSendReply = { questions, answer ->
                             val snap = lastSnap ?: return@ResultCards
