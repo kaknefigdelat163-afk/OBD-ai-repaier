@@ -25,7 +25,7 @@ jobs:
           printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > ~/.android/debug.keystore
           ls -lh ~/.android/debug.keystore
       - name: Build APK
-        run: gradle assembleDebug --no-daemon
+        run: gradle assembleDebug -Pandroid.injected.version.code=${{ github.run_number }} --no-daemon
       - name: Print APK signing certificate
         run: |
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
