@@ -4,11 +4,14 @@ import android.annotation.SuppressLint
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.content.pm.PackageManager
+import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -43,6 +46,9 @@ private val CONDITION_TAGS = listOf(
 )
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+        )
         super.onCreate(savedInstanceState)
         setContent { RemDocTheme { ScannerScreen() } }
     }
@@ -74,6 +80,7 @@ private fun ScannerScreen() {
     var symptom by remember { mutableStateOf(prefs.getString("symptom", "") ?: "") }
     var statusText by remember { mutableStateOf("") }
     var steps by remember { mutableStateOf<List<SessionStep>>(emptyList()) }
+    var latestStepY by remember { mutableFloatStateOf(0f) }
     var historyJson by remember { mutableStateOf(JSONArray()) }
     var rawJson by remember { mutableStateOf("") }
     var showLog by remember { mutableStateOf(false) }
@@ -94,16 +101,23 @@ private fun ScannerScreen() {
     }
     LaunchedEffect(steps.size) {
         if (steps.isNotEmpty() && activeTab == 0) {
-            scrollState.animateScrollTo(scrollState.maxValue)
+            delay(80)
+            scrollState.animateScrollTo(latestStepY.toInt().coerceAtLeast(0))
         }
     }
     fun resetSession() {
         steps = emptyList(); historyJson = JSONArray(); selectedTags = emptySet()
         lastSnap = null; ignitionSnap = null; rawJson = ""; showLog = false; statusText = ""
-        mainTimerSec = 0; crankTimerSec = 0
+        mainTimerSec = 0; crankTimerSec = 0; latestStepY = 0f
     }
     fun buildSymptomPrefix(): String =
         if (selectedTags.isEmpty()) "" else "[Условия: " + selectedTags.joinToString(", ") + "] "
+    fun formatReplyNote(questions: List<String>, answer: String): String {
+        val clean = answer.trim()
+        if (clean.isEmpty()) return ""
+        val qPart = if (questions.isEmpty()) "" else "Вопросы: " + questions.joinToString("; ") + ". "
+        return "[" + qPart + "Возражения и дополнения владельца: " + clean + "] "
+    }
     fun loadPaired() {
         val bonded = context.getSystemService(BluetoothManager::class.java)
             ?.adapter?.bondedDevices?.toList().orEmpty().sortedBy { it.name ?: it.address }
@@ -171,31 +185,17 @@ private fun ScannerScreen() {
     }
     Scaffold(
         containerColor = RemDocColors.Background,
-        bottomBar = {
-            NavigationBar(containerColor = Color.White) {
-                navItems.forEachIndexed { idx, (label, iconRes) ->
-                    NavigationBarItem(
-                        selected = activeTab == idx,
-                        onClick = { activeTab = idx },
-                        icon = { Icon(painterResource(iconRes), contentDescription = label) },
-                        label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                    )
-                }
-            }
-        }
-    ) { innerPadding ->
-        Column(
-            Modifier.fillMaxSize().padding(innerPadding)
-                .verticalScroll(scrollState).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
+        modifier = Modifier.fillMaxSize().imePadding(),
+        topBar = {
             Box(
                 Modifier.fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
                     .clip(RoundedCornerShape(20.dp))
                     .background(Brush.horizontalGradient(listOf(Color(0xFF0F172A), Color(0xFF1E3A8A))))
                     .padding(14.dp)
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -280,6 +280,25 @@ private fun ScannerScreen() {
                     }
                 }
             }
+        },
+        bottomBar = {
+            NavigationBar(containerColor = Color.White) {
+                navItems.forEachIndexed { idx, (label, iconRes) ->
+                    NavigationBarItem(
+                        selected = activeTab == idx,
+                        onClick = { activeTab = idx },
+                        icon = { Icon(painterResource(iconRes), contentDescription = label) },
+                        label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    )
+                }
+            }
+        }
+    ) { innerPadding ->
+        Column(
+            Modifier.fillMaxSize().padding(innerPadding)
+                .verticalScroll(scrollState).padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
             when (activeTab) {
                 1 -> LiveParamsTab(selected, busy) { busy = it }
                 2 -> DtcTab(
@@ -396,27 +415,28 @@ private fun ScannerScreen() {
                     }
                     ResultCards(
                         steps = steps, busy = busy, hasAdapter = selected != null,
-                        onRunNextStep = { ns ->
+                        onLatestStepPositioned = { y -> latestStepY = y },
+                        onRunNextStep = { ns, qs, answer ->
                             val dev = selected ?: return@ResultCards
-                            busy = true; showLog = false; statusText = ns.instruction.ifBlank { "Записываю следующий шаг..." }
+                            busy = true; showLog = false; statusText = ns.instruction.ifBlank { "Записываю контрольный замер..." }
+                            val replyNote = formatReplyNote(qs, answer)
                             scope.launch {
                                 runCatching { Elm327Engine(dev).scanSelectedPids(carInfo.ifBlank { "не указано" }, ns.pids, ns.durationSec) }
-                                    .onSuccess { rawJson = it.toString(2); sendToAi("Контрольный замер", "[Шаг: ${ns.buttonText}] ", "уточнение", it) }
+                                    .onSuccess { rawJson = it.toString(2); sendToAi("Контрольный замер", replyNote + "[Шаг: ${ns.buttonText}] ", "уточнение", it) }
                                     .onFailure { statusText = "Ошибка: ${it.message}"; busy = false }
                             }
                         },
-                        onRunDemoNextStep = { ns ->
+                        onRunDemoNextStep = { ns, qs, answer ->
                             busy = true; showLog = false
+                            val replyNote = formatReplyNote(qs, answer)
                             val snap = buildDemoSnapshot(carInfo, ns.durationSec)
                             rawJson = snap.toString(2); statusText = "Выполняю шаг: ${ns.buttonText}..."
-                            sendToAi("Контрольный замер", "[Шаг: ${ns.buttonText}] ", "уточнение", snap)
+                            sendToAi("Контрольный замер", replyNote + "[Шаг: ${ns.buttonText}] ", "уточнение", snap)
                         },
-                        onSendReply = { questions, answer ->
+                        onSendReply = { qs, answer ->
                             val snap = lastSnap ?: return@ResultCards
                             busy = true; showLog = false; statusText = "Пересматриваю разбор с учётом дополнений..."
-                            val qPart = if (questions.isEmpty()) "" else "Вопросы: " + questions.joinToString("; ") + ". "
-                            val qa = qPart + "Возражения и дополнения владельца: " + answer
-                            sendToAi("Дополнение владельца", "[$qa] ", "уточнение", snap)
+                            sendToAi("Дополнение владельца", formatReplyNote(qs, answer), "уточнение", snap)
                         }
                     )
                     if (rawJson.isNotEmpty()) {
