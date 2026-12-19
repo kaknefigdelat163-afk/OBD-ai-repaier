@@ -118,6 +118,7 @@ private fun ScannerScreen() {
     val deviceId = remember { AiClient.deviceId(context) }
     var activeTab by remember { mutableIntStateOf(0) }
     var showWallet by remember { mutableStateOf(false) }
+    var showHistory by remember { mutableStateOf(false) }
     var walletState by remember { mutableStateOf<WalletState?>(null) }
     var showLowBalanceDialog by remember { mutableStateOf(false) }
     var savedHistory by remember {
@@ -257,7 +258,7 @@ private fun ScannerScreen() {
         if (crankTimerSec > 0) { delay(1000); crankTimerSec -= 1 }
     }
     LaunchedEffect(steps.size) {
-        if (steps.isNotEmpty() && activeTab == 0 && !showWallet) {
+        if (steps.isNotEmpty() && activeTab == 0 && !showWallet && !showHistory) {
             delay(80)
             scrollState.animateScrollTo(latestStepY.toInt().coerceAtLeast(0))
         }
@@ -389,6 +390,7 @@ private fun ScannerScreen() {
             confirmButton = {
                 Button(onClick = {
                     showLowBalanceDialog = false
+                    showHistory = false
                     showWallet = true
                 }) { Text("Открыть кошелёк") }
             }
@@ -404,7 +406,6 @@ private fun ScannerScreen() {
 
     val navItems = listOf(
         "Разбор" to R.drawable.ic_nav_diag,
-        "История" to R.drawable.ic_nav_params,
         "Датчики" to R.drawable.ic_nav_params,
         "Ошибки" to R.drawable.ic_nav_dtc,
         "Ещё" to R.drawable.ic_nav_more
@@ -414,7 +415,7 @@ private fun ScannerScreen() {
         busy -> "Идёт обмен..."
         steps.isNotEmpty() -> "Шаг ${steps.size} • готово"
         adapterOnline == true -> "Готов к диагностике"
-        else -> "Подключи ELM327"
+        else -> "Подключи OBD-II адаптер ›"
     }
     val isVip = walletState?.isVip == true
 
@@ -446,14 +447,25 @@ private fun ScannerScreen() {
                             }
                             Column {
                                 Text("RemDoc", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = Color.White)
-                                Text(subtitleText, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.78f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    subtitleText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (subtitleText.endsWith("›")) Color(0xFF93C5FD) else Color.White.copy(alpha = 0.78f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.clickable { showConnectHelp = true }
+                                )
                             }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                             Surface(
                                 color = Color.White.copy(alpha = 0.16f),
                                 shape = RoundedCornerShape(50),
-                                modifier = Modifier.clickable { showWallet = !showWallet }
+                                modifier = Modifier.clickable {
+                                    val next = !showWallet
+                                    showWallet = next
+                                    if (next) showHistory = false
+                                }
                             ) {
                                 Text(
                                     if (isVip) "VIP" else "${walletState?.balance ?: 49} ₽",
@@ -463,7 +475,7 @@ private fun ScannerScreen() {
                                     color = if (isVip) Color(0xFF4ADE80) else Color(0xFF93C5FD)
                                 )
                             }
-                            if (!showWallet && activeTab == 0 && (steps.isNotEmpty() || pendingDraft != null)) {
+                            if (!showWallet && !showHistory && activeTab == 0 && (steps.isNotEmpty() || pendingDraft != null)) {
                                 Surface(
                                     color = Color.White.copy(alpha = 0.16f),
                                     shape = RoundedCornerShape(50),
@@ -471,7 +483,7 @@ private fun ScannerScreen() {
                                 ) {
                                     Text("Новая", Modifier.padding(horizontal = 10.dp, vertical = 6.dp), style = MaterialTheme.typography.labelSmall, color = Color.White)
                                 }
-                            } else if (!showWallet && activeTab == 0) {
+                            } else if (!showWallet && !showHistory && activeTab == 0) {
                                 Surface(
                                     color = Color.White.copy(alpha = 0.16f),
                                     shape = RoundedCornerShape(50),
@@ -489,11 +501,18 @@ private fun ScannerScreen() {
                                 }
                             }
                             Surface(
-                                color = Color.White.copy(alpha = 0.16f),
+                                color = if (showHistory) Color.White.copy(alpha = 0.30f) else Color.White.copy(alpha = 0.16f),
                                 shape = RoundedCornerShape(50),
-                                modifier = Modifier.clickable { showConnectHelp = true }
+                                modifier = Modifier.clickable {
+                                    val next = !showHistory
+                                    showHistory = next
+                                    if (next) {
+                                        showWallet = false
+                                        openedHistoryId = null
+                                    }
+                                }
                             ) {
-                                Text("?", Modifier.padding(horizontal = 10.dp, vertical = 6.dp), style = MaterialTheme.typography.labelMedium, color = Color.White)
+                                Text("История", Modifier.padding(horizontal = 10.dp, vertical = 6.dp), style = MaterialTheme.typography.labelSmall, color = Color.White)
                             }
                         }
                     }
@@ -529,7 +548,7 @@ private fun ScannerScreen() {
                             )
                         }
                     }
-                    if (!showWallet && activeTab != 1 && activeTab != 4) {
+                    if (!showWallet && !showHistory && activeTab != 3) {
                         Surface(color = Color.White.copy(alpha = 0.12f), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
@@ -542,9 +561,9 @@ private fun ScannerScreen() {
                                         }
                                         val adapterLabel = when {
                                             selected == null -> "Адаптер не выбран"
-                                            checkingAdapter -> "${selected.name ?: "ELM327"} • проверка..."
-                                            adapterOnline == true -> "${selected.name ?: "ELM327"} • подключён"
-                                            adapterOnline == false -> "${selected.name ?: "ELM327"} • не в сети"
+                                            checkingAdapter -> "${selected.name ?: "OBD-II"} • проверка..."
+                                            adapterOnline == true -> "${selected.name ?: "OBD-II"} • подключён"
+                                            adapterOnline == false -> "${selected.name ?: "OBD-II"} • не в сети"
                                             else -> selected.name ?: selected.address
                                         }
                                         Box(Modifier.size(8.dp).clip(CircleShape).background(dotColor))
@@ -597,10 +616,11 @@ private fun ScannerScreen() {
             NavigationBar(containerColor = Color.White) {
                 navItems.forEachIndexed { idx, (label, iconRes) ->
                     NavigationBarItem(
-                        selected = !showWallet && activeTab == idx,
+                        selected = !showWallet && !showHistory && activeTab == idx,
                         onClick = {
                             showWallet = false
-                            if (idx != 1) openedHistoryId = null
+                            showHistory = false
+                            openedHistoryId = null
                             activeTab = idx
                         },
                         icon = { Icon(painterResource(iconRes), contentDescription = label) },
@@ -624,22 +644,30 @@ private fun ScannerScreen() {
                     onOpenSavedSession = { sid ->
                         showWallet = false
                         openedHistoryId = sid
-                        activeTab = 1
+                        showHistory = true
                     },
                     onWalletUpdated = { walletState = it },
                     onBack = { showWallet = false }
                 )
-            } else when (activeTab) {
-                1 -> HistoryTab(
-                    records = savedHistory,
-                    openedSessionId = openedHistoryId,
-                    onSelectSession = { openedHistoryId = it },
-                    onDeleteSession = { delId ->
-                        persistHistory(savedHistory.filterNot { it.sessionId == delId })
+            } else if (showHistory) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (openedHistoryId == null) {
+                        Row(Modifier.fillMaxWidth(), Arrangement.End) {
+                            TextButton(onClick = { showHistory = false }) { Text("Закрыть") }
+                        }
                     }
-                )
-                2 -> LiveParamsTab(selected, busy) { busy = it }
-                3 -> DtcTab(
+                    HistoryTab(
+                        records = savedHistory,
+                        openedSessionId = openedHistoryId,
+                        onSelectSession = { openedHistoryId = it },
+                        onDeleteSession = { delId ->
+                            persistHistory(savedHistory.filterNot { it.sessionId == delId })
+                        }
+                    )
+                }
+            } else when (activeTab) {
+                1 -> LiveParamsTab(selected, busy) { busy = it }
+                2 -> DtcTab(
                     device = selected, busy = busy,
                     erasedArchive = erasedArchive, includeErased = includeErased,
                     onToggleIncludeErased = { includeErased = it },
@@ -650,11 +678,13 @@ private fun ScannerScreen() {
                     },
                     onBusyChange = { busy = it }
                 )
-                4 -> MoreTab(
+                3 -> MoreTab(
                     deviceId = deviceId,
                     lastRawLog = rawJson,
                     walletBalance = walletState?.balance ?: 49,
-                    onOpenWallet = { showWallet = true }
+                    historyCount = savedHistory.size,
+                    onOpenWallet = { showHistory = false; showWallet = true },
+                    onOpenHistory = { showWallet = false; openedHistoryId = null; showHistory = true }
                 )
                 else -> {
                     Card(shape = CardRadius, colors = remDocCardColors(), modifier = Modifier.fillMaxWidth()) {
