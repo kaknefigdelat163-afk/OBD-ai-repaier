@@ -21,6 +21,8 @@ jobs:
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
 
       - name: Restore debug keystore
         env:
@@ -36,8 +38,7 @@ jobs:
         env:
           ANDROID_USER_HOME: /home/runner/.android
         run: |
-          chmod +x gradlew
-          ./gradlew assembleDebug -Pandroid.injected.version.code=${{ github.run_number }} --no-daemon --stacktrace
+          gradle assembleDebug -Pandroid.injected.version.code=${{ github.run_number }} --no-daemon --stacktrace
 
       - name: Print APK signing certificate
         run: |
