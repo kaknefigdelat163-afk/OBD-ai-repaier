@@ -91,7 +91,7 @@ private fun validateCarAndFuel(car: String, fuel: String): String? {
     val low = clean.lowercase()
     val fuelInText = listOf("бенз", "дизел", "tdi", "dci", "cdi", "crdi", "газ", "гбо", "гибрид", "hybrid").any { it in low }
     if (fuel.isBlank() && !fuelInText) {
-        return "Выберите тип топлива кнопкой ниже (Бензин, Дизель, Газ / ГБО или Гибрид)."
+        return "Выберите тип двигателя кнопкой ниже (Бензин, Дизель, Газ / ГБО или Гибрид)."
     }
     return null
 }
@@ -144,6 +144,7 @@ private fun ScannerScreen() {
     var lastSnap by remember { mutableStateOf<JSONObject?>(null) }
     var carInfo by remember { mutableStateOf(prefs.getString("car_info", "") ?: "") }
     var fuelType by remember { mutableStateOf(prefs.getString("fuel_type", "") ?: "") }
+    var fuelAutoDetected by remember { mutableStateOf(false) }
     var carError by remember { mutableStateOf<String?>(null) }
     var symptom by remember { mutableStateOf(prefs.getString("symptom", "") ?: "") }
     var statusText by remember { mutableStateOf("") }
@@ -202,6 +203,16 @@ private fun ScannerScreen() {
             steps = updatedSteps
         )
         persistHistory(listOf(item) + savedHistory.filterNot { it.sessionId == sid })
+    }
+
+    fun applyAutoFuelIfNeeded(snap: JSONObject) {
+        val detected = snap.optString("ecu_detected_fuel").trim()
+        if (detected.isNotEmpty() && fuelType.isBlank() && !inputsLocked) {
+            fuelType = detected
+            fuelAutoDetected = true
+            carError = null
+            prefs.edit().putString("fuel_type", detected).apply()
+        }
     }
 
     fun saveDraft(draft: ScanDraft?) {
@@ -267,8 +278,9 @@ private fun ScannerScreen() {
         steps = emptyList(); historyJson = JSONArray(); selectedTags = emptySet()
         lastSnap = null; ignitionSnap = null; rawJson = ""; showLog = false; statusText = ""
         mainTimerSec = 0; crankTimerSec = 0; latestStepY = 0f; carError = null
+        fuelType = ""; fuelAutoDetected = false
         sessionId = UUID.randomUUID().toString()
-        prefs.edit().putString("active_session_id", sessionId).apply()
+        prefs.edit().putString("active_session_id", sessionId).remove("fuel_type").apply()
         saveDraft(null)
     }
 
@@ -415,7 +427,7 @@ private fun ScannerScreen() {
         busy -> "Идёт обмен..."
         steps.isNotEmpty() -> "Шаг ${steps.size} • готово"
         adapterOnline == true -> "Готов к диагностике"
-        else -> "Подключи OBD-II адаптер ›"
+        else -> "Подключи адаптер ›"
     }
     val isVip = walletState?.isVip == true
 
@@ -428,36 +440,45 @@ private fun ScannerScreen() {
                     .clip(RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp))
                     .background(Brush.horizontalGradient(listOf(Color(0xFF0F172A), Color(0xFF1E3A8A))))
                     .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .padding(horizontal = 14.dp, vertical = 12.dp)
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.weight(1f)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f).padding(end = 6.dp)
                         ) {
-                            Surface(color = Color.White.copy(alpha = 0.14f), shape = RoundedCornerShape(12.dp)) {
+                            Surface(color = Color.White.copy(alpha = 0.14f), shape = RoundedCornerShape(10.dp)) {
                                 Icon(
                                     painterResource(R.drawable.ic_nav_diag),
                                     contentDescription = null,
                                     tint = Color.White,
-                                    modifier = Modifier.padding(8.dp).size(20.dp)
+                                    modifier = Modifier.padding(7.dp).size(18.dp)
                                 )
                             }
-                            Column {
-                                Text("RemDoc", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = Color.White)
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "RemDoc",
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                                 Text(
                                     subtitleText,
-                                    style = MaterialTheme.typography.labelSmall,
+                                    fontSize = 11.sp,
                                     color = if (subtitleText.endsWith("›")) Color(0xFF93C5FD) else Color.White.copy(alpha = 0.78f),
                                     maxLines = 1,
+                                    softWrap = false,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.clickable { showConnectHelp = true }
                                 )
                             }
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                             Surface(
                                 color = Color.White.copy(alpha = 0.16f),
                                 shape = RoundedCornerShape(50),
@@ -469,9 +490,11 @@ private fun ScannerScreen() {
                             ) {
                                 Text(
                                     if (isVip) "VIP" else "${walletState?.balance ?: 49} ₽",
-                                    Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    style = MaterialTheme.typography.labelMedium,
+                                    Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    fontSize = 11.5.sp,
                                     fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false,
                                     color = if (isVip) Color(0xFF4ADE80) else Color(0xFF93C5FD)
                                 )
                             }
@@ -481,12 +504,12 @@ private fun ScannerScreen() {
                                     shape = RoundedCornerShape(50),
                                     modifier = Modifier.clickable(enabled = !busy) { resetSession() }
                                 ) {
-                                    Text("Новая", Modifier.padding(horizontal = 10.dp, vertical = 6.dp), style = MaterialTheme.typography.labelSmall, color = Color.White)
+                                    Text("Новая", Modifier.padding(horizontal = 8.dp, vertical = 5.dp), fontSize = 11.sp, maxLines = 1, softWrap = false, color = Color.White)
                                 }
                             } else if (!showWallet && !showHistory && activeTab == 0) {
                                 Surface(
                                     color = Color.White.copy(alpha = 0.16f),
-                                    shape = RoundedCornerShape(50),
+                                    shape = CircleShape,
                                     modifier = Modifier.clickable(enabled = !busy) {
                                         if (!checkCarValid()) return@clickable
                                         busy = true; showLog = false
@@ -497,7 +520,7 @@ private fun ScannerScreen() {
                                         busy = false
                                     }
                                 ) {
-                                    Text("Демо", Modifier.padding(horizontal = 10.dp, vertical = 6.dp), style = MaterialTheme.typography.labelSmall, color = Color.White)
+                                    Text("Д", Modifier.padding(horizontal = 8.dp, vertical = 5.dp), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, color = Color.White)
                                 }
                             }
                             Surface(
@@ -512,7 +535,7 @@ private fun ScannerScreen() {
                                     }
                                 }
                             ) {
-                                Text("История", Modifier.padding(horizontal = 10.dp, vertical = 6.dp), style = MaterialTheme.typography.labelSmall, color = Color.White)
+                                Text("История", Modifier.padding(horizontal = 8.dp, vertical = 5.dp), fontSize = 11.sp, maxLines = 1, softWrap = false, color = Color.White)
                             }
                         }
                     }
@@ -624,7 +647,7 @@ private fun ScannerScreen() {
                             activeTab = idx
                         },
                         icon = { Icon(painterResource(iconRes), contentDescription = label) },
-                        label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                        label = { Text(label, fontSize = 11.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
                     )
                 }
             }
@@ -666,7 +689,26 @@ private fun ScannerScreen() {
                     )
                 }
             } else when (activeTab) {
-                1 -> LiveParamsTab(selected, busy) { busy = it }
+                1 -> LiveParamsTab(
+                    device = selected,
+                    busy = busy,
+                    fuelType = fuelType,
+                    fuelAutoDetected = fuelAutoDetected,
+                    fuelLocked = inputsLocked,
+                    onFuelTypeChange = { f ->
+                        fuelType = f
+                        fuelAutoDetected = false
+                        carError = null
+                        prefs.edit().putString("fuel_type", f).apply()
+                    },
+                    onFuelAutoDetected = { f ->
+                        fuelType = f
+                        fuelAutoDetected = true
+                        carError = null
+                        prefs.edit().putString("fuel_type", f).apply()
+                    },
+                    onBusyChange = { busy = it }
+                )
                 2 -> DtcTab(
                     device = selected, busy = busy,
                     erasedArchive = erasedArchive, includeErased = includeErased,
@@ -687,6 +729,29 @@ private fun ScannerScreen() {
                     onOpenHistory = { showWallet = false; openedHistoryId = null; showHistory = true }
                 )
                 else -> {
+                    if (steps.isEmpty() && pendingDraft == null) {
+                        Surface(
+                            shape = CardRadius,
+                            color = Color(0xFFEFF6FF),
+                            border = BorderStroke(1.dp, Color(0xFFBFDBFE)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    "Глубокая диагностика двигателя в разных режимах",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color(0xFF1E3A8A)
+                                )
+                                Text(
+                                    "RemDoc сопоставляет показания датчиков с поведением автомобиля и историей ремонтов. При необходимости сам назначит контрольные замеры в нужных режимах и укажет точную причину неисправности. Просмотр датчиков и кодов ошибок — бесплатно.",
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.5.sp,
+                                    color = RemDocColors.Ink
+                                )
+                            }
+                        }
+                    }
                     Card(shape = CardRadius, colors = remDocCardColors(), modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             if (inputsLocked && carInfo.isNotBlank()) {
@@ -705,6 +770,12 @@ private fun ScannerScreen() {
                                     placeholder = { Text("Например: Nissan Pathfinder 2011, 2.5 YD25, АКПП") },
                                     shape = FieldRadius, colors = remDocFieldColors(), singleLine = true, modifier = Modifier.fillMaxWidth()
                                 )
+                                Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                                    Text("Тип двигателя", fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = RemDocColors.Muted)
+                                    if (fuelAutoDetected && fuelType.isNotBlank()) {
+                                        Text("определено по ЭБУ", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = Color(0xFF16A34A))
+                                    }
+                                }
                                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     FUEL_TYPES.forEach { fuel ->
                                         FilterChip(
@@ -712,6 +783,7 @@ private fun ScannerScreen() {
                                             enabled = !inputsLocked,
                                             onClick = {
                                                 fuelType = if (fuelType == fuel) "" else fuel
+                                                fuelAutoDetected = false
                                                 carError = null
                                                 prefs.edit().putString("fuel_type", fuelType).apply()
                                             },
@@ -753,7 +825,6 @@ private fun ScannerScreen() {
                             }
                         }
                     }
-
                     pendingDraft?.let { draft ->
                         Surface(
                             shape = CardRadius,
@@ -792,6 +863,7 @@ private fun ScannerScreen() {
                                                     scope.launch {
                                                         runCatching { Elm327Engine(dev).scanSelectedPids(fullCarLabel(), ns.pids, ns.durationSec) }
                                                             .onSuccess {
+                                                                applyAutoFuelIfNeeded(it)
                                                                 rawJson = it.toString(2)
                                                                 saveDraft(draft.copy(snapJson = it.toString(), summaryLine = summarizeSnapshot(it)))
                                                                 statusText = "Новый контрольный замер сохранён."
@@ -812,6 +884,7 @@ private fun ScannerScreen() {
                                                 scope.launch {
                                                     runCatching { Elm327Engine(dev).scanSnapshot(fullCarLabel(), dur, focusLoad) }
                                                         .onSuccess {
+                                                            applyAutoFuelIfNeeded(it)
                                                             rawJson = it.toString(2)
                                                             saveDraft(draft.copy(snapJson = it.toString(), summaryLine = summarizeSnapshot(it)))
                                                             statusText = "Новый замер сохранён."
@@ -831,6 +904,7 @@ private fun ScannerScreen() {
                             }
                         }
                     }
+
                     if (steps.isEmpty() && pendingDraft == null) {
                         if (noStartMode) {
                             Button(enabled = !busy && selected != null, shape = FieldRadius, onClick = {
@@ -840,7 +914,7 @@ private fun ScannerScreen() {
                                 statusText = "Опрашиваю датчики на зажигании..."
                                 scope.launch {
                                     runCatching { Elm327Engine(dev).scanIgnitionOnly(fullCarLabel()) }
-                                        .onSuccess { ignitionSnap = it; rawJson = it.toString(2); statusText = "Готово. Выбери действие ниже." }
+                                        .onSuccess { applyAutoFuelIfNeeded(it); ignitionSnap = it; rawJson = it.toString(2); statusText = "Готово. Выбери действие ниже." }
                                         .onFailure { statusText = friendlyObdError(it) }
                                     busy = false
                                 }
@@ -878,6 +952,7 @@ private fun ScannerScreen() {
                                 scope.launch {
                                     runCatching { Elm327Engine(dev).scanSnapshot(fullCarLabel(), dur, focusLoad) }
                                         .onSuccess {
+                                            applyAutoFuelIfNeeded(it)
                                             rawJson = it.toString(2); mainTimerSec = 0
                                             saveDraft(ScanDraft("Первичная проверка", "", "общая проверка", false, null, it.toString(), summarizeSnapshot(it)))
                                             statusText = ""
