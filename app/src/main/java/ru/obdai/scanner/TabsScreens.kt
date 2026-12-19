@@ -16,7 +16,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun LiveParamsTab(device: BluetoothDevice?, busy: Boolean, onBusyChange: (Boolean) -> Unit) {
     val scope = rememberCoroutineScope()
-    var rows by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var rows by remember { mutableStateOf<List<Triple<String, String, String>>>(emptyList()) }
     var status by remember { mutableStateOf("Нажми «Обновить датчики», чтобы считать текущие показатели.") }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Button(
@@ -38,11 +38,12 @@ fun LiveParamsTab(device: BluetoothDevice?, busy: Boolean, onBusyChange: (Boolea
         if (rows.isNotEmpty()) {
             Card(shape = CardRadius, colors = remDocCardColors(), modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    rows.forEachIndexed { index, (label, value) ->
+                    rows.forEachIndexed { index, (label, value, unit) ->
                         if (index > 0) HorizontalDivider(color = RemDocColors.Border)
                         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                             Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                            Text(value, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = RemDocColors.Primary)
+                            val formatted = if (unit.isNotBlank()) "$value $unit" else value
+                            Text(formatted, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = RemDocColors.Primary)
                         }
                     }
                 }
