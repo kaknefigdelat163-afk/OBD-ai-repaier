@@ -1,67 +1,48 @@
 package ru.obdai.scanner
+
 import android.bluetooth.BluetoothDevice
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
+
 @Composable
 fun LiveParamsTab(device: BluetoothDevice?, busy: Boolean, onBusyChange: (Boolean) -> Unit) {
     val scope = rememberCoroutineScope()
-    var rows by remember { mutableStateOf<List<Triple<String, String, String>>>(emptyList()) }
-    var note by remember { mutableStateOf("Нажми «Обновить», чтобы прочитать поддерживаемые датчики.") }
+    var rows by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var status by remember { mutableStateOf("Нажми «Обновить датчики», чтобы считать текущие показатели.") }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
-            Button(
-                enabled = !busy && device != null,
-                shape = FieldRadius,
-                onClick = {
-                    val dev = device ?: return@Button
-                    onBusyChange(true); note = "Опрашиваю датчики..."
-                    scope.launch {
-                        runCatching { Elm327Engine(dev).readLiveTable() }
-                            .onSuccess { rows = it; note = "Прочитано параметров: ${it.size}." }
-                            .onFailure { note = friendlyObdError(it) }
-                        onBusyChange(false)
-                    }
-                },
-                modifier = Modifier.weight(1f)
-            ) { Text("Обновить") }
-            OutlinedButton(
-                enabled = !busy,
-                shape = FieldRadius,
-                onClick = {
-                    rows = listOf(
-                        Triple("Напряжение АКБ", "14.2", "В"),
-                        Triple("Обороты двигателя", "668.35", "об/мин"),
-                        Triple("Температура ОЖ", "40.0", "°C"),
-                        Triple("Температура на впуске", "4.0", "°C"),
-                        Triple("Давление во впуске", "104.2", "кПа"),
-                        Triple("Расход воздуха (MAF)", "13.4", "г/с"),
-                        Triple("Давление в рампе", "282.92", "бар")
-                    )
-                    note = "Показаны демо-значения."
+        Button(
+            enabled = !busy && device != null,
+            shape = FieldRadius,
+            onClick = {
+                val dev = device ?: return@Button
+                onBusyChange(true); status = "Читаю датчики..."
+                scope.launch {
+                    runCatching { Elm327Engine(dev).readLiveTable() }
+                        .onSuccess { rows = it; status = if (it.isEmpty()) "Датчики не ответили." else "Показания обновлены." }
+                        .onFailure { status = friendlyObdError(it) }
+                    onBusyChange(false)
                 }
-            ) { Text("Демо") }
-        }
-        Text(note, style = MaterialTheme.typography.bodySmall, color = RemDocColors.Muted)
+            },
+            modifier = Modifier.fillMaxWidth().height(48.dp)
+        ) { Text("Обновить датчики") }
+        Text(status, style = MaterialTheme.typography.bodySmall, color = RemDocColors.Muted)
         if (rows.isNotEmpty()) {
             Card(shape = CardRadius, colors = remDocCardColors(), modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(Modifier.fillMaxWidth()) {
-                        Text("Название", Modifier.weight(1.7f), style = MaterialTheme.typography.labelMedium, color = RemDocColors.Muted)
-                        Text("Значение", Modifier.weight(0.8f), style = MaterialTheme.typography.labelMedium, color = RemDocColors.Muted)
-                        Text("Ед.", Modifier.weight(0.6f), style = MaterialTheme.typography.labelMedium, color = RemDocColors.Muted)
-                    }
-                    HorizontalDivider()
-                    rows.forEach { (name, value, unit) ->
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(name, Modifier.weight(1.7f), style = MaterialTheme.typography.bodySmall)
-                            Text(value, Modifier.weight(0.8f), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
-                            Text(unit, Modifier.weight(0.6f), style = MaterialTheme.typography.bodySmall, color = RemDocColors.Muted)
+                    rows.forEachIndexed { index, (label, value) ->
+                        if (index > 0) HorizontalDivider(color = RemDocColors.Border)
+                        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                            Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                            Text(value, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = RemDocColors.Primary)
                         }
                     }
                 }
@@ -69,6 +50,7 @@ fun LiveParamsTab(device: BluetoothDevice?, busy: Boolean, onBusyChange: (Boolea
         }
     }
 }
+
 @Composable
 fun DtcTab(
     device: BluetoothDevice?,
@@ -82,41 +64,42 @@ fun DtcTab(
     val scope = rememberCoroutineScope()
     var stored by remember { mutableStateOf<List<String>>(emptyList()) }
     var pending by remember { mutableStateOf<List<String>>(emptyList()) }
-    var confirmClear by remember { mutableStateOf(false) }
-    var note by remember { mutableStateOf("Нажми «Прочитать ошибки» при включённом зажигании.") }
-    if (confirmClear) {
+    var status by remember { mutableStateOf("Нажми «Прочитать ошибки» при включённом зажигании.") }
+    var askClear by remember { mutableStateOf(false) }
+
+    if (askClear) {
         AlertDialog(
-            onDismissRequest = { confirmClear = false },
-            title = { Text("Стереть ошибки?") },
+            onDismissRequest = { askClear = false },
+            title = { Text("Сбросить ошибки ЭБУ?") },
             text = {
                 Text(
-                    "Стирать лучше при включённом зажигании и заглушённом двигателе. " +
-                        "Коды сохранятся в локальный архив ниже, но не будут автоматически добавляться в разбор ИИ.",
+                    "Коды будут очищены из памяти блока, а текущий список сохранится ниже как архив. " +
+                        "Сбрасывайте ошибки только после фиксации причин.",
                     style = MaterialTheme.typography.bodySmall
                 )
             },
-            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Отмена") } },
+            dismissButton = { TextButton(onClick = { askClear = false }) { Text("Отмена") } },
             confirmButton = {
                 Button(onClick = {
+                    askClear = false
                     val dev = device ?: return@Button
-                    confirmClear = false; onBusyChange(true); note = "Стираю ошибки..."
-                    val all = (stored + pending).distinct()
+                    val before = (stored + pending).distinct()
+                    onBusyChange(true); status = "Сбрасываю ошибки..."
                     scope.launch {
                         runCatching { Elm327Engine(dev).clearDtcs() }
-                            .onSuccess { ok ->
-                                if (ok) {
-                                    if (all.isNotEmpty()) onArchiveErased(all)
-                                    stored = emptyList(); pending = emptyList()
-                                    note = "Команда сброса принята. Коды перенесены в архив."
-                                } else note = "Блок не подтвердил сброс (заглуши двигатель и оставь зажигание)."
+                            .onSuccess {
+                                if (before.isNotEmpty()) onArchiveErased(before)
+                                stored = emptyList(); pending = emptyList()
+                                status = "Коды сброшены. Предыдущие сохранены в архив ниже."
                             }
-                            .onFailure { note = friendlyObdError(it) }
+                            .onFailure { status = friendlyObdError(it) }
                         onBusyChange(false)
                     }
-                }) { Text("Стереть") }
+                }) { Text("Сбросить") }
             }
         )
     }
+
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
             Button(
@@ -124,43 +107,37 @@ fun DtcTab(
                 shape = FieldRadius,
                 onClick = {
                     val dev = device ?: return@Button
-                    onBusyChange(true); note = "Читаю коды ошибок..."
+                    onBusyChange(true); status = "Читаю коды неисправностей..."
                     scope.launch {
                         runCatching { Elm327Engine(dev).readDtcLists() }
                             .onSuccess { (s, p) ->
                                 stored = s; pending = p
-                                note = if (s.isEmpty() && p.isEmpty()) "Ошибок в памяти нет." else "Чтение завершено."
+                                status = if (s.isEmpty() && p.isEmpty()) "Активных и ожидающих ошибок нет." else "Чтение завершено."
                             }
-                            .onFailure { note = friendlyObdError(it) }
+                            .onFailure { status = friendlyObdError(it) }
                         onBusyChange(false)
                     }
                 },
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).height(48.dp)
             ) { Text("Прочитать ошибки") }
             OutlinedButton(
-                enabled = !busy && device != null,
+                enabled = !busy && device != null && (stored.isNotEmpty() || pending.isNotEmpty()),
                 shape = FieldRadius,
-                onClick = { confirmClear = true }
-            ) { Text("Стереть") }
+                onClick = { askClear = true },
+                modifier = Modifier.height(48.dp)
+            ) { Text("Сбросить") }
         }
-        Text(note, style = MaterialTheme.typography.bodySmall, color = RemDocColors.Muted)
-        Card(shape = CardRadius, colors = remDocCardColors(), modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Подтверждённые (режим 03)", style = MaterialTheme.typography.titleSmall)
-                Text(if (stored.isEmpty()) "Нет" else stored.joinToString(", "), style = MaterialTheme.typography.bodySmall)
-                Spacer(Modifier.height(4.dp))
-                Text("Ожидающие (режим 07)", style = MaterialTheme.typography.titleSmall)
-                Text(if (pending.isEmpty()) "Нет" else pending.joinToString(", "), style = MaterialTheme.typography.bodySmall)
-            }
-        }
+        Text(status, style = MaterialTheme.typography.bodySmall, color = RemDocColors.Muted)
+        DtcGroupCard("Активные (сохранённые)", stored)
+        DtcGroupCard("Ожидающие (неподтверждённые)", pending)
         if (erasedArchive.isNotEmpty()) {
             Card(shape = CardRadius, colors = remDocCardColors(), modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Архив стёртых ошибок", style = MaterialTheme.typography.titleSmall)
-                    Text(erasedArchive.joinToString(", "), style = MaterialTheme.typography.bodySmall, color = RemDocColors.Muted)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = includeErased, onCheckedChange = onToggleIncludeErased)
-                        Text("Учитывать в разборе ИИ", style = MaterialTheme.typography.bodySmall)
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Сброшенные перед диагностикой", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = RemDocColors.Ink)
+                    Text(erasedArchive.joinToString(", "), style = MaterialTheme.typography.bodyMedium, color = RemDocColors.Primary)
+                    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                        Text("Передать их в ИИ-разбор", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                        Switch(checked = includeErased, onCheckedChange = onToggleIncludeErased)
                     }
                 }
             }
@@ -168,100 +145,134 @@ fun DtcTab(
     }
 }
 @Composable
+private fun DtcGroupCard(title: String, codes: List<String>) {
+    Card(shape = CardRadius, colors = remDocCardColors(), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = RemDocColors.Ink)
+            if (codes.isEmpty()) {
+                Text("Нет кодов", style = MaterialTheme.typography.bodySmall, color = RemDocColors.Muted)
+            } else {
+                codes.forEach { code ->
+                    Surface(
+                        shape = FieldRadius,
+                        color = RemDocColors.InputFill,
+                        border = BorderStroke(1.dp, RemDocColors.Border),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(code, Modifier.padding(horizontal = 12.dp, vertical = 8.dp), fontWeight = FontWeight.SemiBold, color = RemDocColors.Ink)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun MoreTab(
     deviceId: String,
     lastRawLog: String,
     walletBalance: Int,
-    onOpenWallet: () -> Unit
+    historyCount: Int,
+    onOpenWallet: () -> Unit,
+    onOpenHistory: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    var showFeedback by remember { mutableStateOf(false) }
-    var fbText by remember { mutableStateOf("") }
-    var attachLog by remember { mutableStateOf(true) }
+    var feedbackOpen by remember { mutableStateOf(false) }
+    var feedbackText by remember { mutableStateOf("") }
+    var includeLog by remember { mutableStateOf(true) }
     var sending by remember { mutableStateOf(false) }
-    var fbStatus by remember { mutableStateOf("") }
-    if (showFeedback) {
-        AlertDialog(
-            onDismissRequest = { if (!sending) showFeedback = false },
-            title = { Text("Сообщить о проблеме") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "Опишите, что пошло не так или какую машину/адаптер не удалось прочитать:",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = RemDocColors.Muted
-                    )
+    var feedbackStatus by remember { mutableStateOf("") }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Card(shape = CardRadius, colors = remDocCardColors(), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Кошелёк и балансы", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = RemDocColors.Ink)
+                Text("Текущий остаток: $walletBalance ₽ • стоимость 1 диагностики: 49 ₽", fontSize = 13.sp, color = RemDocColors.Muted)
+                Button(onClick = onOpenWallet, shape = FieldRadius, modifier = Modifier.fillMaxWidth()) {
+                    Text("Открыть кошелёк и тарифы")
+                }
+            }
+        }
+        Card(shape = CardRadius, colors = remDocCardColors(), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("История диагностик", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = RemDocColors.Ink)
+                Text(
+                    if (historyCount > 0) "Сохранено разборов на устройстве: $historyCount"
+                    else "Здесь сохраняются все выполненные разборы со всеми шагами и рекомендациями.",
+                    fontSize = 13.sp,
+                    color = RemDocColors.Muted
+                )
+                OutlinedButton(onClick = onOpenHistory, shape = FieldRadius, modifier = Modifier.fillMaxWidth()) {
+                    Text("Открыть историю диагностик")
+                }
+            }
+        }
+        Card(shape = CardRadius, colors = remDocCardColors(), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Поддержка и обратная связь", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = RemDocColors.Ink)
+                Text(
+                    "Если сканер не подключился, параметры прочитались неверно или ответ показался странным — напишите нам.",
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.sp,
+                    color = RemDocColors.Muted
+                )
+                if (!feedbackOpen) {
+                    OutlinedButton(onClick = { feedbackOpen = true; feedbackStatus = "" }, shape = FieldRadius, modifier = Modifier.fillMaxWidth()) {
+                        Text("Сообщить о проблеме")
+                    }
+                } else {
                     OutlinedTextField(
-                        value = fbText,
-                        onValueChange = { fbText = it },
-                        enabled = !sending,
-                        placeholder = { Text("Например: при подключении к ELM327 v1.5...") },
+                        value = feedbackText,
+                        onValueChange = { feedbackText = it },
+                        placeholder = { Text("Опишите, что пошло не так, и укажите марку авто", fontSize = 13.sp) },
                         shape = FieldRadius,
                         colors = remDocFieldColors(),
                         minLines = 3,
-                        maxLines = 6,
+                        maxLines = 5,
                         modifier = Modifier.fillMaxWidth()
                     )
                     if (lastRawLog.isNotEmpty()) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = attachLog, onCheckedChange = { attachLog = it }, enabled = !sending)
-                            Text("Прикрепить лог последнего замера", style = MaterialTheme.typography.bodySmall)
+                        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                            Text("Прикрепить технический лог последнего замера", fontSize = 12.5.sp, modifier = Modifier.weight(1f))
+                            Switch(checked = includeLog, onCheckedChange = { includeLog = it })
                         }
+                    }
+                    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            enabled = !sending && feedbackText.isNotBlank(),
+                            shape = FieldRadius,
+                            onClick = {
+                                sending = true; feedbackStatus = ""
+                                scope.launch {
+                                    val ok = AiClient.sendFeedback(deviceId, feedbackText.trim(), if (includeLog) lastRawLog else "")
+                                    sending = false
+                                    if (ok) {
+                                        feedbackText = ""
+                                        feedbackOpen = false
+                                        feedbackStatus = "Сообщение отправлено. Спасибо за помощь в улучшении RemDoc!"
+                                    } else {
+                                        feedbackStatus = "Не удалось отправить — проверьте интернет и повторите."
+                                    }
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text(if (sending) "Отправляю..." else "Отправить") }
+                        TextButton(enabled = !sending, onClick = { feedbackOpen = false }) { Text("Отмена") }
                     }
                 }
-            },
-            dismissButton = {
-                TextButton(enabled = !sending, onClick = { showFeedback = false }) { Text("Отмена") }
-            },
-            confirmButton = {
-                Button(
-                    enabled = !sending && fbText.isNotBlank(),
-                    onClick = {
-                        sending = true
-                        scope.launch {
-                            val logPayload = if (attachLog) lastRawLog else ""
-                            val ok = AiClient.sendFeedback(deviceId, fbText.trim(), logPayload)
-                            sending = false
-                            if (ok) {
-                                fbText = ""; showFeedback = false
-                                fbStatus = "Сообщение отправлено. Спасибо!"
-                            } else {
-                                fbStatus = "Не удалось отправить — проверьте интернет и попробуйте снова."
-                            }
-                        }
-                    }
-                ) { Text(if (sending) "Отправляю..." else "Отправить") }
+                if (feedbackStatus.isNotEmpty()) {
+                    Text(feedbackStatus, fontSize = 12.5.sp, color = Color(0xFF16A34A))
+                }
             }
-        )
-    }
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        }
         Card(shape = CardRadius, colors = remDocCardColors(), modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("RemDoc", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Text("Версия сборки: 0.4 (тестирование)", style = MaterialTheme.typography.bodySmall, color = RemDocColors.Muted)
-                HorizontalDivider()
-                Text("Кошелёк и баланс", style = MaterialTheme.typography.titleSmall)
-                Text("На счёте: $walletBalance ₽ (1 диагностика = 49 ₽)", style = MaterialTheme.typography.bodySmall, color = RemDocColors.Muted)
-                OutlinedButton(onClick = onOpenWallet, shape = FieldRadius, modifier = Modifier.fillMaxWidth()) {
-                    Text("Открыть кошелёк и историю")
-                }
-                HorizontalDivider()
-                Text("Обратная связь", style = MaterialTheme.typography.titleSmall)
-                Button(
-                    onClick = { fbStatus = ""; showFeedback = true },
-                    shape = FieldRadius,
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text("Сообщить о проблеме") }
-                if (fbStatus.isNotEmpty()) {
-                    Text(fbStatus, style = MaterialTheme.typography.bodySmall, color = RemDocColors.Primary)
-                }
-                HorizontalDivider()
-                Text("Условия и безопасность", style = MaterialTheme.typography.titleSmall)
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("О приложении RemDoc", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = RemDocColors.Ink)
+                Text("Диагностика автомобиля по OBD-II с ИИ-разбором причин и пошаговым планом проверки.", fontSize = 13.sp, color = RemDocColors.Muted)
                 Text(
-                    "Рекомендации носят справочный характер и не заменяют очную диагностику. " +
-                        "Любые работы с автомобилем выполняй только при наличии опыта и с соблюдением мер безопасности, " +
-                        "а при сомнениях обратись на СТО.",
-                    style = MaterialTheme.typography.bodySmall,
+                    "Рекомендации носят справочный характер и не заменяют очную диагностику. Все упоминания стандартов и совместимости используются исключительно в информационных целях.",
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp,
                     color = RemDocColors.Muted
                 )
             }
