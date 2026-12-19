@@ -2,7 +2,11 @@ package ru.obdai.scanner
 
 import android.bluetooth.BluetoothDevice
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -13,12 +17,104 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 
+private val ENGINE_FUEL_OPTIONS = listOf("Бензин", "Дизель", "Газ / ГБО", "Гибрид")
+
+private data class IdleNormSpec(
+    val rangeLabel: String,
+    val min: Double? = null,
+    val max: Double? = null
+)
+
+private fun idleNormForPid(pid: String, fuelType: String): IdleNormSpec? {
+    val isDiesel = fuelType == "Дизель"
+    return when (pid) {
+        "rpm" -> if (isDiesel) IdleNormSpec("700–900 об/мин (прогретый ХХ)", 650.0, 950.0)
+        else IdleNormSpec("650–850 об/мин (прогретый ХХ)", 600.0, 950.0)
+        "coolant" -> if (isDiesel) IdleNormSpec("80–95 °C (рабочая температура)", 75.0, 102.0)
+        else IdleNormSpec("85–102 °C (рабочая температура)", 80.0, 106.0)
+        "load" -> if (isDiesel) IdleNormSpec("15–30 % (без потребителей)", 10.0, 38.0)
+        else IdleNormSpec("15–28 % (без потребителей)", 10.0, 35.0)
+        "ctrl_mod_v" -> IdleNormSpec("13.6–14.5 В (на заведённом авто)", 13.4, 14.8)
+        "stft_b1", "stft_b2" -> if (isDiesel) IdleNormSpec("Не применяется на дизеле")
+        else IdleNormSpec("-7 … +7 % (атмо и турбо)", -10.0, 10.0)
+        "ltft_b1", "ltft_b2" -> if (isDiesel) IdleNormSpec("Не применяется на дизеле")
+        else IdleNormSpec("-8 … +8 % (атмо и турбо)", -10.0, 10.0)
+        "map" -> if (isDiesel) IdleNormSpec("0.95–1.05 бар (атмо и турбо на ХХ)", 0.90, 1.12)
+        else IdleNormSpec("0.28–0.42 бар (атмо и турбо на ХХ)", 0.24, 0.48)
+        "baro" -> IdleNormSpec("0.96–1.03 бар (атмосферное)", 0.92, 1.05)
+        "maf" -> if (isDiesel) IdleNormSpec("8.0–18.0 г/с (зависит от EGR и объёма)", 5.0, 24.0)
+        else IdleNormSpec("1.8–4.5 г/с (~1.3 г/с на 1 л объёма)", 1.3, 6.5)
+        "rail_press" -> if (isDiesel) IdleNormSpec("230–350 бар (Common Rail на ХХ)", 200.0, 400.0)
+        else IdleNormSpec("30–50 бар (прямой впрыск GDI/TSI)", 25.0, 65.0)
+        "fuel_press" -> if (isDiesel) IdleNormSpec("Не применяется на дизеле")
+        else IdleNormSpec("3.0–4.2 бар (низкий контур)", 2.8, 4.6)
+        "throttle" -> if (isDiesel) IdleNormSpec("0–5 % или 80–100 % (заслонка открыта)")
+        else IdleNormSpec("10–18 % (электронный дроссель)", 2.0, 22.0)
+        "timing" -> if (isDiesel) IdleNormSpec("Не применяется на дизеле")
+        else IdleNormSpec("+5 … +15 ° (атмо и турбо на ХХ)", 2.0, 20.0)
+        "iat" -> IdleNormSpec("+15 … +55 °C (зависит от погоды)", -30.0, 65.0)
+        "fuel_lvl" -> IdleNormSpec("10–100 % (справочно)", 8.0, 100.0)
+        "speed" -> IdleNormSpec("0 км/ч (на стоящем авто)", 0.0, 0.0)
+        else -> null
+    }
+}
+
+private fun evaluateIdleState(valueStr: String, spec: IdleNormSpec?): Boolean? {
+    val min = spec?.min ?: return null
+    val max = spec.max ?: return null
+    val num = valueStr.replace(",", ".").toDoubleOrNull() ?: return null
+    return num in min..max
+}
+
 @Composable
-fun LiveParamsTab(device: BluetoothDevice?, busy: Boolean, onBusyChange: (Boolean) -> Unit) {
+fun LiveParamsTab(
+    device: BluetoothDevice?,
+    busy: Boolean,
+    fuelType: String,
+    fuelAutoDetected: Boolean,
+    fuelLocked: Boolean,
+    onFuelTypeChange: (String) -> Unit,
+    onFuelAutoDetected: (String) -> Unit,
+    onBusyChange: (Boolean) -> Unit
+) {
     val scope = rememberCoroutineScope()
-    var rows by remember { mutableStateOf<List<Triple<String, String, String>>>(emptyList()) }
+    var rows by remember { mutableStateOf<List<LivePidRow>>(emptyList()) }
     var status by remember { mutableStateOf("Нажми «Обновить датчики», чтобы считать текущие показатели.") }
+
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Card(shape = CardRadius, colors = remDocCardColors(), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                    Text("Выберите тип двигателя", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = RemDocColors.Ink)
+                    if (fuelLocked) {
+                        Text("Зафиксировано в сессии", fontSize = 11.sp, color = RemDocColors.Muted)
+                    } else if (fuelAutoDetected && fuelType.isNotBlank()) {
+                        Text("определено по ЭБУ", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = Color(0xFF16A34A))
+                    }
+                }
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ENGINE_FUEL_OPTIONS.forEach { fuel ->
+                        FilterChip(
+                            selected = fuelType == fuel,
+                            enabled = !fuelLocked,
+                            onClick = { onFuelTypeChange(if (fuelType == fuel) "" else fuel) },
+                            label = { Text(fuel) }
+                        )
+                    }
+                }
+                if (fuelType.isBlank()) {
+                    Text(
+                        "Выберите тип двигателя вручную или нажмите «Обновить датчики» — приложение попробует определить его по ЭБУ автоматически.",
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp,
+                        color = RemDocColors.Muted
+                    )
+                }
+            }
+        }
         Button(
             enabled = !busy && device != null,
             shape = FieldRadius,
@@ -27,7 +123,13 @@ fun LiveParamsTab(device: BluetoothDevice?, busy: Boolean, onBusyChange: (Boolea
                 onBusyChange(true); status = "Читаю датчики..."
                 scope.launch {
                     runCatching { Elm327Engine(dev).readLiveTable() }
-                        .onSuccess { rows = it; status = if (it.isEmpty()) "Датчики не ответили." else "Показания обновлены." }
+                        .onSuccess { res ->
+                            rows = res.rows
+                            if (fuelType.isBlank() && !fuelLocked && !res.detectedFuel.isNullOrBlank()) {
+                                onFuelAutoDetected(res.detectedFuel)
+                            }
+                            status = if (res.rows.isEmpty()) "Датчики не ответили." else "Показания обновлены (ориентиры нормы указаны для прогретого ХХ)."
+                        }
                         .onFailure { status = friendlyObdError(it) }
                     onBusyChange(false)
                 }
@@ -37,13 +139,41 @@ fun LiveParamsTab(device: BluetoothDevice?, busy: Boolean, onBusyChange: (Boolea
         Text(status, style = MaterialTheme.typography.bodySmall, color = RemDocColors.Muted)
         if (rows.isNotEmpty()) {
             Card(shape = CardRadius, colors = remDocCardColors(), modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    rows.forEachIndexed { index, (label, value, unit) ->
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    rows.forEachIndexed { index, row ->
                         if (index > 0) HorizontalDivider(color = RemDocColors.Border)
+                        val norm = idleNormForPid(row.pid, fuelType)
+                        val inRange = if (fuelType.isNotBlank()) evaluateIdleState(row.value, norm) else null
+                        val valueColor = when (inRange) {
+                            true -> Color(0xFF16A34A)
+                            false -> Color(0xFFD97706)
+                            null -> RemDocColors.Primary
+                        }
                         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                            Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                            val formatted = if (unit.isNotBlank()) "$value $unit" else value
-                            Text(formatted, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = RemDocColors.Primary)
+                            Column(Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(row.label, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = RemDocColors.Ink)
+                                if (norm != null) {
+                                    Text(
+                                        "Норма ХХ: ${norm.rangeLabel}",
+                                        fontSize = 11.5.sp,
+                                        lineHeight = 15.sp,
+                                        color = RemDocColors.Muted
+                                    )
+                                }
+                            }
+                            val formatted = if (row.unit.isNotBlank()) "${row.value} ${row.unit}" else row.value
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = valueColor.copy(alpha = 0.10f)
+                            ) {
+                                Text(
+                                    formatted,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = valueColor,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -51,7 +181,6 @@ fun LiveParamsTab(device: BluetoothDevice?, busy: Boolean, onBusyChange: (Boolea
         }
     }
 }
-
 @Composable
 fun DtcTab(
     device: BluetoothDevice?,
@@ -137,7 +266,7 @@ fun DtcTab(
                     Text("Сброшенные перед диагностикой", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = RemDocColors.Ink)
                     Text(erasedArchive.joinToString(", "), style = MaterialTheme.typography.bodyMedium, color = RemDocColors.Primary)
                     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                        Text("Передать их в ИИ-разбор", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                        Text("Передать их в разбор", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                         Switch(checked = includeErased, onCheckedChange = onToggleIncludeErased)
                     }
                 }
@@ -145,6 +274,7 @@ fun DtcTab(
         }
     }
 }
+
 @Composable
 private fun DtcGroupCard(title: String, codes: List<String>) {
     Card(shape = CardRadius, colors = remDocCardColors(), modifier = Modifier.fillMaxWidth()) {
@@ -188,7 +318,12 @@ fun MoreTab(
         Card(shape = CardRadius, colors = remDocCardColors(), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Кошелёк и балансы", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = RemDocColors.Ink)
-                Text("Текущий остаток: $walletBalance ₽ • стоимость 1 диагностики: 49 ₽", fontSize = 13.sp, color = RemDocColors.Muted)
+                Text(
+                    "Текущий остаток: $walletBalance ₽ • 1 глубокая диагностика с полным разбором и доп. проверками = 49 ₽. Просмотр датчиков и кодов ошибок — бесплатно.",
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    color = RemDocColors.Muted
+                )
                 Button(onClick = onOpenWallet, shape = FieldRadius, modifier = Modifier.fillMaxWidth()) {
                     Text("Открыть кошелёк и тарифы")
                 }
@@ -269,7 +404,7 @@ fun MoreTab(
         Card(shape = CardRadius, colors = remDocCardColors(), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("О приложении RemDoc", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = RemDocColors.Ink)
-                Text("Диагностика автомобиля по OBD-II с ИИ-разбором причин и пошаговым планом проверки.", fontSize = 13.sp, color = RemDocColors.Muted)
+                Text("Глубокая диагностика двигателя по OBD-II в разных режимах с пошаговым планом проверки.", fontSize = 13.sp, color = RemDocColors.Muted)
                 Text(
                     "Рекомендации носят справочный характер и не заменяют очную диагностику. Все упоминания стандартов и совместимости используются исключительно в информационных целях.",
                     fontSize = 11.5.sp,
