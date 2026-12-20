@@ -1,5 +1,6 @@
 package ru.obdai.scanner
-
+import android.content.Context
+import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -12,11 +13,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
-
+private fun shareTransferCode(context: Context, code: String) {
+    val text = "Код переноса кошелька RemDoc: $code (сохраните в VK, MAX или Заметки, чтобы не потерять баланс при замене телефона)"
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_SUBJECT, "Код переноса RemDoc")
+        putExtra(Intent.EXTRA_TEXT, text)
+    }
+    context.startActivity(Intent.createChooser(intent, "Сохранить код переноса"))
+}
 @Composable
 fun WalletScreen(
     deviceId: String,
@@ -26,13 +36,44 @@ fun WalletScreen(
     onWalletUpdated: (WalletState) -> Unit,
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var promoInput by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf("") }
     var noteIsError by remember { mutableStateOf(false) }
+    var transferInput by remember { mutableStateOf("") }
+    var transferLoading by remember { mutableStateOf(false) }
+    var transferNote by remember { mutableStateOf("") }
+    var transferIsError by remember { mutableStateOf(false) }
+    var saveCodePrompt by remember { mutableStateOf<WalletState?>(null) }
     val isVip = wallet?.isVip == true
-
+    val myCode = wallet?.transferCode.orEmpty()
+    saveCodePrompt?.let { st ->
+        val codeToSave = st.transferCode.ifBlank { myCode }
+        AlertDialog(
+            onDismissRequest = { saveCodePrompt = null },
+            title = { Text("Сохраните код переноса") },
+            text = {
+                Text(
+                    buildString {
+                        append(if (st.isVip) "Безлимитный VIP-доступ активирован. " else "На счёте ${st.balance} ₽. ")
+                        if (codeToSave.isNotBlank()) {
+                            append("Чтобы не потерять доступ при замене или потере телефона, сохраните код переноса: $codeToSave")
+                        }
+                    },
+                    style = MaterialTheme.typography.bodySmall
+                )
+            },
+            dismissButton = { TextButton(onClick = { saveCodePrompt = null }) { Text("Позже") } },
+            confirmButton = {
+                Button(onClick = {
+                    if (codeToSave.isNotBlank()) shareTransferCode(context, codeToSave)
+                    saveCodePrompt = null
+                }) { Text("Сохранить код") }
+            }
+        )
+    }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
             Text("Кошелёк RemDoc", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = RemDocColors.Ink)
@@ -60,7 +101,7 @@ fun WalletScreen(
                     if (isVip) {
                         "Безлимитный доступ по мастер-промокоду • остаток счёта: ${wallet?.balance ?: 49} ₽"
                     } else {
-                        "1 полная диагностика со всеми шагами = ${wallet?.price ?: 49} ₽"
+                        "1 глубокая диагностика со всеми шагами = ${wallet?.price ?: 49} ₽"
                     },
                     fontSize = 12.sp,
                     color = Color(0xFF93C5FD)
@@ -98,6 +139,7 @@ fun WalletScreen(
                                     promoInput = ""
                                     noteIsError = false
                                     note = updated.message.ifBlank { "Промокод успешно активирован!" }
+                                    saveCodePrompt = updated
                                 }
                                 .onFailure { err ->
                                     noteIsError = true
@@ -115,6 +157,76 @@ fun WalletScreen(
                         color = if (noteIsError) Color(0xFFB91C1C) else Color(0xFF16A34A)
                     )
                 }
+            }
+        }
+        Card(shape = CardRadius, colors = remDocCardColors(), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Перенос кошелька на другой телефон", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = RemDocColors.Ink)
+                if (myCode.isNotBlank()) {
+                    Surface(
+                        shape = FieldRadius,
+                        color = RemDocColors.InputFill,
+                        border = BorderStroke(1.dp, RemDocColors.Border),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Ваш код переноса:", fontSize = 12.sp, color = RemDocColors.Muted)
+                            Text(myCode, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = RemDocColors.Primary)
+                        }
+                    }
+                    OutlinedButton(
+                        shape = FieldRadius,
+                        onClick = { shareTransferCode(context, myCode) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Сохранить в мессенджер / заметки") }
+                }
+                HorizontalDivider(color = RemDocColors.Border)
+                Text("Восстановить баланс со старого телефона:", fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = RemDocColors.Ink)
+                OutlinedTextField(
+                    value = transferInput,
+                    onValueChange = { transferInput = it; transferNote = "" },
+                    enabled = !transferLoading,
+                    placeholder = { Text("Например: RD-7F3A-91C2", fontSize = 13.sp) },
+                    shape = FieldRadius,
+                    colors = remDocFieldColors(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Button(
+                    enabled = !transferLoading && transferInput.isNotBlank(),
+                    shape = FieldRadius,
+                    onClick = {
+                        transferLoading = true; transferNote = ""; transferIsError = false
+                        scope.launch {
+                            runCatching { AiClient.transferWallet(deviceId, transferInput) }
+                                .onSuccess { updated ->
+                                    onWalletUpdated(updated)
+                                    transferInput = ""
+                                    transferIsError = false
+                                    transferNote = updated.message.ifBlank { "Баланс успешно перенесён!" }
+                                }
+                                .onFailure { err ->
+                                    transferIsError = true
+                                    transferNote = err.message ?: "Не удалось перенести баланс"
+                                }
+                            transferLoading = false
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text(if (transferLoading) "Переношу..." else "Перенести счёт") }
+                if (transferNote.isNotEmpty()) {
+                    Text(
+                        transferNote,
+                        fontSize = 12.5.sp,
+                        color = if (transferIsError) Color(0xFFB91C1C) else Color(0xFF16A34A)
+                    )
+                }
+                Text(
+                    "Если старый телефон утерян и вы не помните код: откройте VK, MAX или Заметки, введите в поиске слово RemDoc — вы найдёте сохранённое сообщение с кодом переноса.",
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp,
+                    color = RemDocColors.Muted
+                )
             }
         }
         Card(shape = CardRadius, colors = remDocCardColors(), modifier = Modifier.fillMaxWidth()) {
