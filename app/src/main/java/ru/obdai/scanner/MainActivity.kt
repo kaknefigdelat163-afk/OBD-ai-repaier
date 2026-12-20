@@ -1,15 +1,23 @@
 package ru.obdai.scanner
-
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import android.speech.RecognizerIntent
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -47,12 +55,10 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
-
 private val CONDITION_TAGS = listOf(
     "На холодную", "На горячую", "Под нагрузкой", "После заправки", "После ремонта/ТО"
 )
 private val FUEL_TYPES = listOf("Бензин", "Дизель", "Газ / ГБО", "Гибрид")
-
 private data class ScanDraft(
     val stepLabel: String,
     val note: String,
@@ -62,7 +68,6 @@ private data class ScanDraft(
     val snapJson: String,
     val summaryLine: String
 )
-
 private fun summarizeSnapshot(snap: JSONObject): String {
     val dur = snap.optInt("window_sec", 0)
     val metrics = snap.optJSONArray("metrics")
@@ -79,7 +84,18 @@ private fun summarizeSnapshot(snap: JSONObject): String {
     }
     return if (dur > 0) "Замер $dur сек$rpmText" else "Снимок датчиков готов"
 }
-
+private fun detectFuelFromCarText(car: String): String? {
+    val low = car.lowercase()
+    val dieselHints = listOf("дизел", "diesel", "tdi", "dci", "cdi", "crdi", "hdi", "jtd", "tdci", "d4d", "d-4d", "yd25", "zd30", "1kd", "2kd", "4d56", "4m40", "4m41", "om642", "om646", "m57", "n47", "b47")
+    if (dieselHints.any { it in low }) return "Дизель"
+    val gasHints = listOf("газ", "гбо", "lpg", "cng", "пропан", "метан")
+    if (gasHints.any { it in low }) return "Газ / ГБО"
+    val hybridHints = listOf("гибрид", "hybrid", "prius", "приус", "e-power")
+    if (hybridHints.any { it in low }) return "Гибрид"
+    val petrolHints = listOf("бенз", "petrol", "tsi", "tfsi", "fsi", "gdi", "mpi", "vtec", "vvti", "vvt-i", "1zz", "2az", "2gr", "k20", "k24", "qr25", "vq35")
+    if (petrolHints.any { it in low }) return "Бензин"
+    return null
+}
 private fun validateCarAndFuel(car: String, fuel: String): String? {
     val clean = car.trim()
     if (clean.length < 3) return "Укажите марку, модель и объём или код двигателя (например: Nissan Pathfinder 2.5)."
@@ -88,16 +104,33 @@ private fun validateCarAndFuel(car: String, fuel: String): String? {
     if (!hasWord || !hasEngine) {
         return "Укажите объём или индекс двигателя (например: 2.5, 1.6 или YD25)."
     }
-    val low = clean.lowercase()
-    val fuelInText = listOf("бенз", "дизел", "tdi", "dci", "cdi", "crdi", "газ", "гбо", "гибрид", "hybrid").any { it in low }
-    if (fuel.isBlank() && !fuelInText) {
+    if (fuel.isBlank() && detectFuelFromCarText(clean) == null) {
         return "Выберите тип двигателя кнопкой ниже (Бензин, Дизель, Газ / ГБО или Гибрид)."
     }
     return null
 }
-
 private fun currentDateTimeLabel(): String =
     SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()).format(Date())
+@Suppress("DEPRECATION")
+private fun triggerVibrate(context: Context, doublePulse: Boolean) {
+    runCatching {
+        val vib = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            context.getSystemService(VibratorManager::class.java)?.defaultVibrator
+        } else {
+            context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        } ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val effect = if (doublePulse) {
+                VibrationEffect.createWaveform(longArrayOf(0, 140, 110, 180), -1)
+            } else {
+                VibrationEffect.createOneShot(130, VibrationEffect.DEFAULT_AMPLITUDE)
+            }
+            vib.vibrate(effect)
+        } else {
+            if (doublePulse) vib.vibrate(longArrayOf(0, 140, 110, 180), -1) else vib.vibrate(130)
+        }
+    }
+}
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
@@ -107,7 +140,6 @@ class MainActivity : ComponentActivity() {
         setContent { RemDocTheme { ScannerScreen() } }
     }
 }
-
 @SuppressLint("MissingPermission")
 @Composable
 private fun ScannerScreen() {
@@ -119,6 +151,7 @@ private fun ScannerScreen() {
     var activeTab by remember { mutableIntStateOf(0) }
     var showWallet by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
+    var testerMode by remember { mutableStateOf(prefs.getBoolean("tester_mode", false)) }
     var walletState by remember { mutableStateOf<WalletState?>(null) }
     var showLowBalanceDialog by remember { mutableStateOf(false) }
     var savedHistory by remember {
@@ -142,11 +175,15 @@ private fun ScannerScreen() {
     var includeErased by remember { mutableStateOf(false) }
     var ignitionSnap by remember { mutableStateOf<JSONObject?>(null) }
     var lastSnap by remember { mutableStateOf<JSONObject?>(null) }
+    var sessionVin by remember { mutableStateOf(prefs.getString("session_vin", "") ?: "") }
+    var vinChangedAlert by remember { mutableStateOf<String?>(null) }
     var carInfo by remember { mutableStateOf(prefs.getString("car_info", "") ?: "") }
     var fuelType by remember { mutableStateOf(prefs.getString("fuel_type", "") ?: "") }
     var fuelAutoDetected by remember { mutableStateOf(false) }
     var carError by remember { mutableStateOf<String?>(null) }
     var symptom by remember { mutableStateOf(prefs.getString("symptom", "") ?: "") }
+    var voiceAddedHint by remember { mutableStateOf(false) }
+    var voiceUnavailable by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf("") }
     var serverOnline by remember { mutableStateOf<Boolean?>(null) }
     var checkingNet by remember { mutableStateOf(false) }
@@ -183,29 +220,55 @@ private fun ScannerScreen() {
         }.getOrNull()
         mutableStateOf(parsed)
     }
+    val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        if (res.resultCode == Activity.RESULT_OK) {
+            val spoken = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim().orEmpty()
+            if (spoken.isNotEmpty()) {
+                val updated = if (symptom.isBlank()) spoken else "${symptom.trimEnd()} $spoken"
+                symptom = updated
+                prefs.edit().putString("symptom", updated).apply()
+                voiceAddedHint = true
+            }
+        }
+    }
     val selected = devices.firstOrNull { it.address == selectedAddress }
     val inputsLocked = steps.isNotEmpty() || pendingDraft != null || busy
     val lowerSymptom = symptom.lowercase()
     val focusLoad = "Под нагрузкой" in selectedTags ||
         listOf("разгон", "тяг", "обгон", "горк", "на ходу").any { it in lowerSymptom }
+    DisposableEffect(busy) {
+        val win = (context as? Activity)?.window
+        if (busy) win?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else win?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        onDispose { win?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+    }
+    BackHandler(enabled = showWelcome || showConnectHelp || showWallet || showHistory || activeTab != 0) {
+        when {
+            showWelcome -> showWelcome = false
+            showConnectHelp -> showConnectHelp = false
+            showWallet -> showWallet = false
+            showHistory && openedHistoryId != null -> openedHistoryId = null
+            showHistory -> showHistory = false
+            activeTab != 0 -> activeTab = 0
+        }
+    }
     fun persistHistory(updated: List<SavedDiagRecord>) {
         savedHistory = updated.take(30)
         prefs.edit().putString("diag_history_json", DiagHistoryStore.serialize(savedHistory)).apply()
     }
-
-    fun recordSessionStep(sid: String, carLabel: String, problemText: String, updatedSteps: List<SessionStep>) {
+    fun recordSessionStep(sid: String, carLabel: String, vinCode: String, problemText: String, updatedSteps: List<SessionStep>) {
         val existing = savedHistory.firstOrNull { it.sessionId == sid }
         val item = SavedDiagRecord(
             sessionId = sid,
             date = existing?.date ?: currentDateTimeLabel(),
             car = existing?.car?.ifBlank { carLabel } ?: carLabel,
+            vin = existing?.vin?.ifBlank { vinCode } ?: vinCode,
             symptom = existing?.symptom?.ifBlank { problemText } ?: problemText,
             steps = updatedSteps
         )
         persistHistory(listOf(item) + savedHistory.filterNot { it.sessionId == sid })
     }
-
-    fun applyAutoFuelIfNeeded(snap: JSONObject) {
+    fun applySnapshotMeta(snap: JSONObject) {
         val detected = snap.optString("ecu_detected_fuel").trim()
         if (detected.isNotEmpty() && fuelType.isBlank() && !inputsLocked) {
             fuelType = detected
@@ -213,8 +276,16 @@ private fun ScannerScreen() {
             carError = null
             prefs.edit().putString("fuel_type", detected).apply()
         }
+        val vin = snap.optString("vin").trim()
+        if (vin.length == 17) {
+            if (sessionVin.isNotBlank() && sessionVin != vin && (steps.isNotEmpty() || pendingDraft != null)) {
+                vinChangedAlert = vin
+            } else if (sessionVin.isBlank()) {
+                sessionVin = vin
+                prefs.edit().putString("session_vin", vin).apply()
+            }
+        }
     }
-
     fun saveDraft(draft: ScanDraft?) {
         pendingDraft = draft
         if (draft == null) {
@@ -240,7 +311,6 @@ private fun ScannerScreen() {
             prefs.edit().putString("saved_draft_json", o.toString()).putString("active_session_id", sessionId).apply()
         }
     }
-
     suspend fun refreshServerAndWallet() {
         checkingNet = true
         val ok = AiClient.pingServer()
@@ -250,7 +320,6 @@ private fun ScannerScreen() {
             runCatching { AiClient.fetchWallet(deviceId) }.onSuccess { walletState = it }
         }
     }
-
     suspend fun verifyAdapter(dev: BluetoothDevice?) {
         if (dev == null) { adapterOnline = null; return }
         checkingAdapter = true
@@ -258,9 +327,34 @@ private fun ScannerScreen() {
         adapterOnline = ok
         checkingAdapter = false
     }
-
     LaunchedEffect(Unit) {
         refreshServerAndWallet()
+        val pendingJob = prefs.getString("active_job_id", "").orEmpty()
+        if (pendingJob.isNotBlank()) {
+            busy = true; analyzing = true
+            statusText = "Восстанавливаю незавершённый разбор..."
+            val savedLabel = prefs.getString("active_job_label", "Разбор").orEmpty()
+            val savedSid = prefs.getString("active_job_sid", sessionId).orEmpty()
+            val savedCar = prefs.getString("active_job_car", "").orEmpty()
+            val savedVin = prefs.getString("active_job_vin", "").orEmpty()
+            val savedProb = prefs.getString("active_job_prob", "").orEmpty()
+            runCatching { AiClient.resumeJob(pendingJob) }
+                .onSuccess { res ->
+                    prefs.edit().remove("active_job_id").apply()
+                    saveDraft(null)
+                    val num = steps.size + 1
+                    val updated = steps + SessionStep(num, savedLabel, res)
+                    steps = updated
+                    recordSessionStep(savedSid, savedCar, savedVin, savedProb, updated)
+                    statusText = ""
+                    runCatching { AiClient.fetchWallet(deviceId) }.onSuccess { walletState = it }
+                }
+                .onFailure {
+                    prefs.edit().remove("active_job_id").apply()
+                    statusText = ""
+                }
+            analyzing = false; busy = false
+        }
     }
     LaunchedEffect(mainTimerSec) {
         if (mainTimerSec > 0) { delay(1000); mainTimerSec -= 1 }
@@ -274,21 +368,21 @@ private fun ScannerScreen() {
             scrollState.animateScrollTo(latestStepY.toInt().coerceAtLeast(0))
         }
     }
+
     fun resetSession() {
         steps = emptyList(); historyJson = JSONArray(); selectedTags = emptySet()
         lastSnap = null; ignitionSnap = null; rawJson = ""; showLog = false; statusText = ""
         mainTimerSec = 0; crankTimerSec = 0; latestStepY = 0f; carError = null
-        fuelType = ""; fuelAutoDetected = false
+        fuelType = ""; fuelAutoDetected = false; sessionVin = ""; vinChangedAlert = null
+        voiceAddedHint = false
         sessionId = UUID.randomUUID().toString()
-        prefs.edit().putString("active_session_id", sessionId).remove("fuel_type").apply()
+        prefs.edit().putString("active_session_id", sessionId).remove("fuel_type").remove("session_vin").remove("active_job_id").apply()
         saveDraft(null)
     }
-
     fun fullCarLabel(): String {
         val base = carInfo.trim()
         return if (fuelType.isBlank() || fuelType.lowercase() in base.lowercase()) base else "$base ($fuelType)"
     }
-
     fun checkCarValid(): Boolean {
         val err = validateCarAndFuel(carInfo, fuelType)
         carError = err
@@ -298,17 +392,14 @@ private fun ScannerScreen() {
         }
         return true
     }
-
     fun buildSymptomPrefix(): String =
         if (selectedTags.isEmpty()) "" else "[Условия: " + selectedTags.joinToString(", ") + "] "
-
     fun formatReplyNote(questions: List<String>, answer: String): String {
         val clean = answer.trim()
         if (clean.isEmpty()) return ""
         val qPart = if (questions.isEmpty()) "" else "Вопросы: " + questions.joinToString("; ") + ". "
         return "[" + qPart + "Возражения и дополнения владельца: " + clean + "] "
     }
-
     fun loadPaired() {
         val bonded = context.getSystemService(BluetoothManager::class.java)
             ?.adapter?.bondedDevices?.toList().orEmpty().sortedBy { it.name ?: it.address }
@@ -327,17 +418,14 @@ private fun ScannerScreen() {
             statusText = "Спаренные адаптеры не найдены."
         }
     }
-
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) loadPaired() else statusText = "Нужно разрешение Bluetooth."
     }
-
     fun requestDevices() {
         val need = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
         if (need) permLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT) else loadPaired()
     }
-
     fun sendToAi(label: String, note: String, fallback: String, snap: JSONObject, clearDraftOnSuccess: Boolean = false) {
         mainTimerSec = 0; crankTimerSec = 0
         val payload = JSONObject(snap.toString()).apply {
@@ -349,11 +437,22 @@ private fun ScannerScreen() {
         analyzing = true
         val activeSid = sessionId
         val activeCar = fullCarLabel()
+        val activeVin = snap.optString("vin").ifBlank { sessionVin }
         val activeProblem = symptom.trim()
+        val jobId = UUID.randomUUID().toString()
+        prefs.edit()
+            .putString("active_job_id", jobId)
+            .putString("active_job_label", label)
+            .putString("active_job_sid", activeSid)
+            .putString("active_job_car", activeCar)
+            .putString("active_job_vin", activeVin)
+            .putString("active_job_prob", activeProblem)
+            .apply()
         val fullQuery = buildSymptomPrefix() + note + symptom.ifBlank { fallback }
         scope.launch {
-            runCatching { AiClient.analyze(deviceId, activeSid, fullQuery, payload, historyJson) }
+            runCatching { AiClient.analyze(deviceId, activeSid, fullQuery, payload, historyJson, jobId) }
                 .onSuccess { res ->
+                    prefs.edit().remove("active_job_id").apply()
                     serverOnline = true
                     if (clearDraftOnSuccess) saveDraft(null)
                     val curWallet = walletState
@@ -362,13 +461,14 @@ private fun ScannerScreen() {
                             balance = res.balanceAfter ?: (curWallet?.balance ?: 49),
                             price = curWallet?.price ?: 49,
                             isVip = res.isVip,
+                            transferCode = curWallet?.transferCode.orEmpty(),
                             tx = curWallet?.tx.orEmpty()
                         )
                     }
                     val num = steps.size + 1
                     val updatedSteps = steps + SessionStep(num, label, res)
                     steps = updatedSteps
-                    recordSessionStep(activeSid, activeCar, activeProblem, updatedSteps)
+                    recordSessionStep(activeSid, activeCar, activeVin, activeProblem, updatedSteps)
                     historyJson = JSONArray(historyJson.toString()).put(
                         JSONObject().put("step", num).put("mode", label).put("summary", res.summary)
                     )
@@ -376,8 +476,9 @@ private fun ScannerScreen() {
                     runCatching { AiClient.fetchWallet(deviceId) }.onSuccess { walletState = it }
                 }
                 .onFailure { err ->
+                    prefs.edit().remove("active_job_id").apply()
                     if (err is InsufficientFundsException) {
-                        walletState = WalletState(err.currentBalance, walletState?.price ?: 49, false, walletState?.tx.orEmpty())
+                        walletState = WalletState(err.currentBalance, walletState?.price ?: 49, false, walletState?.transferCode.orEmpty(), walletState?.tx.orEmpty())
                         showLowBalanceDialog = true
                         statusText = ""
                     } else {
@@ -387,6 +488,7 @@ private fun ScannerScreen() {
             analyzing = false; busy = false
         }
     }
+
     if (showLowBalanceDialog) {
         AlertDialog(
             onDismissRequest = { showLowBalanceDialog = false },
@@ -415,7 +517,6 @@ private fun ScannerScreen() {
         }, { showWelcome = false })
     }
     if (showConnectHelp) ConnectHelpDialog { showConnectHelp = false }
-
     val navItems = listOf(
         "Разбор" to R.drawable.ic_nav_diag,
         "Датчики" to R.drawable.ic_nav_params,
@@ -430,7 +531,6 @@ private fun ScannerScreen() {
         else -> "Подключи адаптер ›"
     }
     val isVip = walletState?.isVip == true
-
     Scaffold(
         containerColor = RemDocColors.Background,
         modifier = Modifier.fillMaxSize().imePadding(),
@@ -502,11 +602,11 @@ private fun ScannerScreen() {
                                 Surface(
                                     color = Color.White.copy(alpha = 0.16f),
                                     shape = RoundedCornerShape(50),
-                                    modifier = Modifier.clickable(enabled = !busy) { resetSession() }
+                                    modifier = Modifier.clickable(enabled = !busy && !analyzing) { resetSession() }
                                 ) {
                                     Text("Новая", Modifier.padding(horizontal = 8.dp, vertical = 5.dp), fontSize = 11.sp, maxLines = 1, softWrap = false, color = Color.White)
                                 }
-                            } else if (!showWallet && !showHistory && activeTab == 0) {
+                            } else if (testerMode && !showWallet && !showHistory && activeTab == 0) {
                                 Surface(
                                     color = Color.White.copy(alpha = 0.16f),
                                     shape = CircleShape,
@@ -514,6 +614,7 @@ private fun ScannerScreen() {
                                         if (!checkCarValid()) return@clickable
                                         busy = true; showLog = false
                                         val snap = buildDemoSnapshot(fullCarLabel(), if (focusLoad) 20 else 15)
+                                        applySnapshotMeta(snap)
                                         rawJson = snap.toString(2)
                                         saveDraft(ScanDraft("Первичная проверка", "", "общая проверка", false, null, snap.toString(), summarizeSnapshot(snap)))
                                         statusText = "Демо-замер записан. Проверьте данные и нажмите «Отправить данные на разбор»."
@@ -539,7 +640,6 @@ private fun ScannerScreen() {
                             }
                         }
                     }
-
                     Row(
                         Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -658,7 +758,6 @@ private fun ScannerScreen() {
                 .verticalScroll(scrollState).padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-
             if (showWallet) {
                 WalletScreen(
                     deviceId = deviceId,
@@ -692,6 +791,7 @@ private fun ScannerScreen() {
                 1 -> LiveParamsTab(
                     device = selected,
                     busy = busy,
+                    testerMode = testerMode,
                     fuelType = fuelType,
                     fuelAutoDetected = fuelAutoDetected,
                     fuelLocked = inputsLocked,
@@ -711,6 +811,7 @@ private fun ScannerScreen() {
                 )
                 2 -> DtcTab(
                     device = selected, busy = busy,
+                    testerMode = testerMode,
                     erasedArchive = erasedArchive, includeErased = includeErased,
                     onToggleIncludeErased = { includeErased = it },
                     onArchiveErased = { codes ->
@@ -725,30 +826,66 @@ private fun ScannerScreen() {
                     lastRawLog = rawJson,
                     walletBalance = walletState?.balance ?: 49,
                     historyCount = savedHistory.size,
+                    testerMode = testerMode,
+                    onToggleTesterMode = {
+                        val next = !testerMode
+                        testerMode = next
+                        prefs.edit().putBoolean("tester_mode", next).apply()
+                    },
                     onOpenWallet = { showHistory = false; showWallet = true },
                     onOpenHistory = { showWallet = false; openedHistoryId = null; showHistory = true }
                 )
                 else -> {
+                    vinChangedAlert?.let { newVin ->
+                        Surface(
+                            shape = CardRadius,
+                            color = Color(0xFFFFFBEB),
+                            border = BorderStroke(1.dp, Color(0xFFFDE68A)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    "Обнаружен другой автомобиль (VIN $newVin). Нажмите «Новая» в шапке, чтобы не смешивать данные двух машин.",
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 17.sp,
+                                    color = Color(0xFF92400E)
+                                )
+                                TextButton(onClick = { resetSession() }) { Text("Начать новую проверку") }
+                            }
+                        }
+                    }
                     if (steps.isEmpty() && pendingDraft == null) {
                         Surface(
                             shape = CardRadius,
-                            color = Color(0xFFEFF6FF),
-                            border = BorderStroke(1.dp, Color(0xFFBFDBFE)),
+                            color = RemDocColors.Card,
+                            border = BorderStroke(1.dp, RemDocColors.Border),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(
-                                    "Глубокая диагностика двигателя в разных режимах",
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Color(0xFF1E3A8A)
-                                )
-                                Text(
-                                    "RemDoc сопоставляет показания датчиков с поведением автомобиля и историей ремонтов. При необходимости сам назначит контрольные замеры в нужных режимах и укажет точную причину неисправности. Просмотр датчиков и кодов ошибок — бесплатно.",
-                                    fontSize = 12.sp,
-                                    lineHeight = 16.5.sp,
-                                    color = RemDocColors.Ink
-                                )
+                            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                                Box(Modifier.width(3.dp).fillMaxHeight().background(RemDocColors.Primary))
+                                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        "Глубокая диагностика двигателя в разных режимах",
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = RemDocColors.Ink
+                                    )
+                                    Text(
+                                        "• Сопоставляет датчики, поведение авто и историю ремонтов\n" +
+                                            "• Назначает доп. замеры под нагрузкой и на нужных оборотах\n" +
+                                            "• Показания датчиков и чтение ошибок — бесплатно",
+                                        fontSize = 12.sp,
+                                        lineHeight = 17.sp,
+                                        color = RemDocColors.Muted
+                                    )
+                                    Text(
+                                        "Как пользоваться программой ›",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = RemDocColors.Primary,
+                                        modifier = Modifier.padding(top = 2.dp).clickable { showWelcome = true }
+                                    )
+                                }
                             }
                         }
                     }
@@ -765,6 +902,12 @@ private fun ScannerScreen() {
                                     onValueChange = {
                                         carInfo = it; carError = null
                                         prefs.edit().putString("car_info", it).apply()
+                                        val autoFuel = detectFuelFromCarText(it)
+                                        if (autoFuel != null && fuelType != autoFuel) {
+                                            fuelType = autoFuel
+                                            fuelAutoDetected = false
+                                            prefs.edit().putString("fuel_type", autoFuel).apply()
+                                        }
                                     },
                                     label = { Text("Автомобиль и двигатель") },
                                     placeholder = { Text("Например: Nissan Pathfinder 2011, 2.5 YD25, АКПП") },
@@ -799,9 +942,45 @@ private fun ScannerScreen() {
                             OutlinedTextField(
                                 value = symptom, enabled = !inputsLocked,
                                 onValueChange = { symptom = it; prefs.edit().putString("symptom", it).apply() },
-                                placeholder = { Text("Подробно своими словами: когда началось, условия, ошибки и что уже делали", fontSize = 13.sp) },
+                                placeholder = {
+                                    Text(
+                                        "Опишите поведение машины своими словами (желательно указать пробег и что меняли недавно)",
+                                        fontSize = 13.sp
+                                    )
+                                },
+                                trailingIcon = {
+                                    TextButton(
+                                        enabled = !inputsLocked,
+                                        onClick = {
+                                            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
+                                                putExtra(RecognizerIntent.EXTRA_PROMPT, "Опишите поведение автомобиля голосом")
+                                            }
+                                            if (intent.resolveActivity(context.packageManager) != null) {
+                                                voiceUnavailable = false
+                                                voiceLauncher.launch(intent)
+                                            } else {
+                                                voiceUnavailable = true
+                                            }
+                                        }
+                                    ) { Text("Голос", fontSize = 12.sp) }
+                                },
                                 shape = FieldRadius, colors = remDocFieldColors(), minLines = 3, maxLines = 6, modifier = Modifier.fillMaxWidth()
                             )
+                            if (voiceAddedHint) {
+                                Text(
+                                    "Текст добавлен. Если есть что дополнить — нажмите на «Голос» снова, новая фраза допишется в конец.",
+                                    fontSize = 11.5.sp,
+                                    color = Color(0xFF16A34A)
+                                )
+                            } else if (voiceUnavailable) {
+                                Text(
+                                    "Голосовой ввод не поддерживается на этом устройстве.",
+                                    fontSize = 11.5.sp,
+                                    color = RemDocColors.Muted
+                                )
+                            }
                             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 CONDITION_TAGS.forEach { tag ->
                                     FilterChip(
@@ -860,10 +1039,12 @@ private fun ScannerScreen() {
                                                 val dev = selected
                                                 if (dev != null) {
                                                     busy = true; showLog = false; statusText = "Перезаписываю контрольный замер..."
+                                                    triggerVibrate(context, doublePulse = false)
                                                     scope.launch {
                                                         runCatching { Elm327Engine(dev).scanSelectedPids(fullCarLabel(), ns.pids, ns.durationSec) }
                                                             .onSuccess {
-                                                                applyAutoFuelIfNeeded(it)
+                                                                triggerVibrate(context, doublePulse = true)
+                                                                applySnapshotMeta(it)
                                                                 rawJson = it.toString(2)
                                                                 saveDraft(draft.copy(snapJson = it.toString(), summaryLine = summarizeSnapshot(it)))
                                                                 statusText = "Новый контрольный замер сохранён."
@@ -880,14 +1061,28 @@ private fun ScannerScreen() {
                                             } else {
                                                 val dev = selected ?: return@OutlinedButton
                                                 val dur = if (focusLoad) 20 else 15
-                                                busy = true; mainTimerSec = dur; showLog = false; statusText = "Перезаписываю параметры ($dur сек)..."
+                                                busy = true; showLog = false; statusText = "Проверяю обороты двигателя..."
                                                 scope.launch {
-                                                    runCatching { Elm327Engine(dev).scanSnapshot(fullCarLabel(), dur, focusLoad) }
-                                                        .onSuccess {
-                                                            applyAutoFuelIfNeeded(it)
-                                                            rawJson = it.toString(2)
-                                                            saveDraft(draft.copy(snapJson = it.toString(), summaryLine = summarizeSnapshot(it)))
-                                                            statusText = "Новый замер сохранён."
+                                                    runCatching {
+                                                        val rpm = Elm327Engine(dev).readCurrentRpm()
+                                                        if (rpm != null && rpm < 150.0) {
+                                                            mainTimerSec = 0
+                                                            statusText = "Двигатель не заведён (0 об/мин). Заведите мотор для записи параметров на холостом ходу или включите переключатель «Автомобиль не заводится» выше."
+                                                            null
+                                                        } else {
+                                                            mainTimerSec = dur; statusText = "Перезаписываю параметры ($dur сек)..."
+                                                            triggerVibrate(context, doublePulse = false)
+                                                            Elm327Engine(dev).scanSnapshot(fullCarLabel(), dur, focusLoad)
+                                                        }
+                                                    }
+                                                        .onSuccess { snap ->
+                                                            if (snap != null) {
+                                                                triggerVibrate(context, doublePulse = true)
+                                                                applySnapshotMeta(snap)
+                                                                rawJson = snap.toString(2)
+                                                                saveDraft(draft.copy(snapJson = snap.toString(), summaryLine = summarizeSnapshot(snap)))
+                                                                statusText = "Новый замер сохранён."
+                                                            }
                                                         }
                                                         .onFailure { mainTimerSec = 0; statusText = friendlyObdError(it) }
                                                     busy = false
@@ -904,7 +1099,6 @@ private fun ScannerScreen() {
                             }
                         }
                     }
-
                     if (steps.isEmpty() && pendingDraft == null) {
                         if (noStartMode) {
                             Button(enabled = !busy && selected != null, shape = FieldRadius, onClick = {
@@ -914,7 +1108,7 @@ private fun ScannerScreen() {
                                 statusText = "Опрашиваю датчики на зажигании..."
                                 scope.launch {
                                     runCatching { Elm327Engine(dev).scanIgnitionOnly(fullCarLabel()) }
-                                        .onSuccess { applyAutoFuelIfNeeded(it); ignitionSnap = it; rawJson = it.toString(2); statusText = "Готово. Выбери действие ниже." }
+                                        .onSuccess { applySnapshotMeta(it); ignitionSnap = it; rawJson = it.toString(2); statusText = "Готово. Выбери действие ниже." }
                                         .onFailure { statusText = friendlyObdError(it) }
                                     busy = false
                                 }
@@ -923,11 +1117,13 @@ private fun ScannerScreen() {
                                 Button(enabled = !busy && selected != null, shape = FieldRadius, onClick = {
                                     val dev = selected ?: return@Button
                                     busy = true; crankTimerSec = 5; showLog = false; statusText = "Крути стартером 5 секунд..."
+                                    triggerVibrate(context, doublePulse = false)
                                     scope.launch {
                                         runCatching {
                                             JSONObject().put("mode", "no_start_full").put("ignition_stage", stage1)
                                                 .put("crank_stage", Elm327Engine(dev).scanCranking(5))
                                         }.onSuccess { c ->
+                                            triggerVibrate(context, doublePulse = true)
                                             rawJson = c.toString(2); crankTimerSec = 0
                                             saveDraft(ScanDraft("Прокрутка стартером", "[Не заводится, стартер крутит] ", "не запускается", false, null, c.toString(), "Замер при прокрутке стартером 5 сек"))
                                             statusText = "Данные прокрутки сохранены."
@@ -948,14 +1144,28 @@ private fun ScannerScreen() {
                             Button(enabled = !busy && selected != null, shape = FieldRadius, onClick = {
                                 if (!checkCarValid()) return@Button
                                 val dev = selected ?: return@Button
-                                busy = true; mainTimerSec = dur; rawJson = ""; showLog = false; statusText = "Снимаю параметры ($dur сек)..."
+                                busy = true; rawJson = ""; showLog = false; statusText = "Проверяю обороты двигателя..."
                                 scope.launch {
-                                    runCatching { Elm327Engine(dev).scanSnapshot(fullCarLabel(), dur, focusLoad) }
-                                        .onSuccess {
-                                            applyAutoFuelIfNeeded(it)
-                                            rawJson = it.toString(2); mainTimerSec = 0
-                                            saveDraft(ScanDraft("Первичная проверка", "", "общая проверка", false, null, it.toString(), summarizeSnapshot(it)))
-                                            statusText = ""
+                                    runCatching {
+                                        val rpm = Elm327Engine(dev).readCurrentRpm()
+                                        if (rpm != null && rpm < 150.0) {
+                                            mainTimerSec = 0
+                                            statusText = "Двигатель не заведён (0 об/мин). Заведите мотор для записи параметров на холостом ходу или включите переключатель «Автомобиль не заводится» выше."
+                                            null
+                                        } else {
+                                            mainTimerSec = dur; statusText = "Снимаю параметры ($dur сек)..."
+                                            triggerVibrate(context, doublePulse = false)
+                                            Elm327Engine(dev).scanSnapshot(fullCarLabel(), dur, focusLoad)
+                                        }
+                                    }
+                                        .onSuccess { snap ->
+                                            if (snap != null) {
+                                                triggerVibrate(context, doublePulse = true)
+                                                applySnapshotMeta(snap)
+                                                rawJson = snap.toString(2); mainTimerSec = 0
+                                                saveDraft(ScanDraft("Первичная проверка", "", "общая проверка", false, null, snap.toString(), summarizeSnapshot(snap)))
+                                                statusText = ""
+                                            }
                                         }
                                         .onFailure { mainTimerSec = 0; statusText = friendlyObdError(it) }
                                     busy = false
@@ -973,14 +1183,21 @@ private fun ScannerScreen() {
                     ResultCards(
                         steps = steps, busy = busy, hasAdapter = selected != null,
                         hasPendingDraft = pendingDraft != null,
+                        onShareReport = {
+                            val report = buildShareReportText(fullCarLabel(), sessionVin, currentDateTimeLabel(), symptom.trim(), steps)
+                            shareDiagReport(context, report)
+                        },
                         onLatestStepPositioned = { y -> latestStepY = y },
                         onRecordNextStep = { ns, qs, answer ->
                             val dev = selected ?: return@ResultCards
                             busy = true; showLog = false; statusText = ns.instruction.ifBlank { "Записываю контрольный замер..." }
+                            triggerVibrate(context, doublePulse = false)
                             val replyNote = formatReplyNote(qs, answer) + "[Шаг: ${ns.buttonText}] "
                             scope.launch {
                                 runCatching { Elm327Engine(dev).scanSelectedPids(fullCarLabel(), ns.pids, ns.durationSec) }
                                     .onSuccess {
+                                        triggerVibrate(context, doublePulse = true)
+                                        applySnapshotMeta(it)
                                         rawJson = it.toString(2)
                                         saveDraft(ScanDraft("Контрольный замер", replyNote, "уточнение", true, ns, it.toString(), summarizeSnapshot(it)))
                                         statusText = ""
