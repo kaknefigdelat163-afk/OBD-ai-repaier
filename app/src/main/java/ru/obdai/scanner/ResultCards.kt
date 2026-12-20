@@ -1,4 +1,9 @@
 package ru.obdai.scanner
+import android.app.Activity
+import android.content.Intent
+import android.speech.RecognizerIntent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -13,6 +18,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -73,6 +79,7 @@ fun ResultCards(
     busy: Boolean,
     hasAdapter: Boolean,
     hasPendingDraft: Boolean,
+    onShareReport: () -> Unit,
     onLatestStepPositioned: (Float) -> Unit,
     onRecordNextStep: (NextStepSpec, List<String>, String) -> Unit,
     onRecordDemoNextStep: (NextStepSpec, List<String>, String) -> Unit,
@@ -96,6 +103,11 @@ fun ResultCards(
                 onSendReply = onSendReply
             )
         }
+        OutlinedButton(
+            onClick = onShareReport,
+            shape = FieldRadius,
+            modifier = Modifier.fillMaxWidth()
+        ) { Text("Поделиться отчётом") }
     }
 }
 @Composable
@@ -111,10 +123,22 @@ private fun StepCardBlock(
     onRecordDemoNextStep: (NextStepSpec, List<String>, String) -> Unit,
     onSendReply: (List<String>, String) -> Unit
 ) {
+    val context = LocalContext.current
     var stepExpanded by remember(step.number, lastNum) { mutableStateOf(isLatest) }
     var showAllCauses by remember(step.number) { mutableStateOf(false) }
     var replyDraft by remember(step.number) { mutableStateOf("") }
+    var voiceAddedHint by remember(step.number) { mutableStateOf(false) }
+    var voiceUnavailable by remember(step.number) { mutableStateOf(false) }
     var secondsLeft by remember(step.number) { mutableIntStateOf(0) }
+    val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        if (res.resultCode == Activity.RESULT_OK) {
+            val spoken = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim().orEmpty()
+            if (spoken.isNotEmpty()) {
+                replyDraft = if (replyDraft.isBlank()) spoken else "${replyDraft.trimEnd()} $spoken"
+                voiceAddedHint = true
+            }
+        }
+    }
     LaunchedEffect(busy) { if (!busy) secondsLeft = 0 }
     LaunchedEffect(secondsLeft) {
         if (secondsLeft > 0) { delay(1000); secondsLeft -= 1 }
@@ -247,12 +271,43 @@ private fun StepCardBlock(
                                     fontSize = 12.5.sp
                                 )
                             },
+                            trailingIcon = {
+                                TextButton(
+                                    enabled = !busy,
+                                    onClick = {
+                                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
+                                            putExtra(RecognizerIntent.EXTRA_PROMPT, "Надиктуйте дополнение или возражение")
+                                        }
+                                        if (intent.resolveActivity(context.packageManager) != null) {
+                                            voiceUnavailable = false
+                                            voiceLauncher.launch(intent)
+                                        } else {
+                                            voiceUnavailable = true
+                                        }
+                                    }
+                                ) { Text("Голос", fontSize = 11.5.sp) }
+                            },
                             shape = FieldRadius,
                             colors = remDocFieldColors(),
                             minLines = 3,
                             maxLines = 6,
                             modifier = Modifier.fillMaxWidth()
                         )
+                        if (voiceAddedHint) {
+                            Text(
+                                "Текст добавлен. Если есть что дополнить — нажмите на «Голос» снова, новая фраза допишется в конец.",
+                                fontSize = 11.5.sp,
+                                color = Color(0xFF16A34A)
+                            )
+                        } else if (voiceUnavailable) {
+                            Text(
+                                "Голосовой ввод не поддерживается на этом устройстве.",
+                                fontSize = 11.5.sp,
+                                color = RemDocColors.Muted
+                            )
+                        }
                         if (ns.needed) {
                             HorizontalDivider(color = RemDocColors.Border)
                             Text(ns.instruction, fontSize = 13.sp, lineHeight = 18.sp, color = RemDocColors.Ink)
