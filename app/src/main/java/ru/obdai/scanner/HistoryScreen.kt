@@ -1,5 +1,4 @@
 package ru.obdai.scanner
-
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -12,21 +11,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.json.JSONArray
 import org.json.JSONObject
-
 data class SavedDiagRecord(
     val sessionId: String,
     val date: String,
     val car: String,
+    val vin: String = "",
     val symptom: String,
     val steps: List<SessionStep>
 )
-
 object DiagHistoryStore {
     fun load(rawJson: String): List<SavedDiagRecord> {
         if (rawJson.isBlank()) return emptyList()
@@ -75,6 +74,7 @@ object DiagHistoryStore {
                             sessionId = sid,
                             date = o.optString("date"),
                             car = o.optString("car"),
+                            vin = o.optString("vin"),
                             symptom = o.optString("symptom"),
                             steps = steps
                         )
@@ -83,7 +83,6 @@ object DiagHistoryStore {
             }
         }.getOrDefault(emptyList())
     }
-
     fun serialize(list: List<SavedDiagRecord>): String {
         val arr = JSONArray()
         list.take(30).forEach { rec ->
@@ -107,6 +106,7 @@ object DiagHistoryStore {
                     .put("session_id", rec.sessionId)
                     .put("date", rec.date)
                     .put("car", rec.car)
+                    .put("vin", rec.vin)
                     .put("symptom", rec.symptom)
                     .put("steps", stepsArr)
             )
@@ -121,9 +121,9 @@ fun HistoryTab(
     onSelectSession: (String?) -> Unit,
     onDeleteSession: (String) -> Unit
 ) {
+    val context = LocalContext.current
     val selected = records.firstOrNull { it.sessionId == openedSessionId }
     var pendingDeleteId by remember { mutableStateOf<String?>(null) }
-
     pendingDeleteId?.let { delId ->
         AlertDialog(
             onDismissRequest = { pendingDeleteId = null },
@@ -144,7 +144,6 @@ fun HistoryTab(
             }
         )
     }
-
     if (selected != null) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
@@ -156,6 +155,9 @@ fun HistoryTab(
             Card(shape = CardRadius, colors = remDocCardColors(), modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(selected.car.ifBlank { "Автомобиль не указан" }, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = RemDocColors.Ink)
+                    if (selected.vin.isNotBlank()) {
+                        Text("VIN: ${selected.vin}", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = RemDocColors.Primary)
+                    }
                     Text(selected.date, fontSize = 11.5.sp, color = RemDocColors.Muted)
                     if (selected.symptom.isNotBlank()) {
                         HorizontalDivider(color = RemDocColors.Border)
@@ -166,10 +168,17 @@ fun HistoryTab(
             selected.steps.forEach { step ->
                 ReadOnlyStepBlock(step)
             }
+            OutlinedButton(
+                onClick = {
+                    val report = buildShareReportText(selected.car, selected.vin, selected.date, selected.symptom, selected.steps)
+                    shareDiagReport(context, report)
+                },
+                shape = FieldRadius,
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Поделиться отчётом") }
         }
         return
     }
-
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("История диагностик", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = RemDocColors.Ink)
         if (records.isEmpty()) {
@@ -206,6 +215,9 @@ fun HistoryTab(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            if (rec.vin.isNotBlank()) {
+                                Text("VIN: ${rec.vin}", fontSize = 11.sp, color = RemDocColors.Muted, maxLines = 1)
+                            }
                             if (rec.symptom.isNotBlank()) {
                                 Text(
                                     rec.symptom,
@@ -228,7 +240,6 @@ fun HistoryTab(
         }
     }
 }
-
 @Composable
 private fun ReadOnlyStepBlock(step: SessionStep) {
     val inspectionLines = step.result.manualChecks.filterNot { it.startsWith("Рекомендации носят справочный характер") }
