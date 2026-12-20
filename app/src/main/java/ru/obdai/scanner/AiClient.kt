@@ -1,5 +1,4 @@
 package ru.obdai.scanner
-
 import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Build
@@ -13,9 +12,7 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
-
 data class CauseItem(val title: String, val text: String)
-
 data class NextStepSpec(
     val needed: Boolean,
     val buttonText: String,
@@ -23,7 +20,6 @@ data class NextStepSpec(
     val durationSec: Int,
     val pids: List<String>
 )
-
 data class DiagResult(
     val summary: String,
     val causes: List<CauseItem>,
@@ -33,32 +29,28 @@ data class DiagResult(
     val balanceAfter: Int? = null,
     val isVip: Boolean = false
 )
-
 data class WalletTx(
     val date: String,
     val title: String,
     val amount: Int,
     val sessionId: String = ""
 )
-
 data class WalletState(
     val balance: Int,
     val price: Int,
     val isVip: Boolean = false,
+    val transferCode: String = "",
     val tx: List<WalletTx> = emptyList(),
     val message: String = ""
 )
-
 class InsufficientFundsException(val currentBalance: Int) : IOException("Недостаточно средств на балансе")
 object AiClient {
     private const val ENDPOINT = "https://" + "obd-ai-proxy.kaknefigdelat163.workers.dev"
-
     @SuppressLint("HardwareIds")
     fun deviceId(context: Context): String {
         val raw = Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID).orEmpty()
         return raw.ifBlank { "fallback_" + Build.MODEL.hashCode() }
     }
-
     suspend fun pingServer(): Boolean = withContext(Dispatchers.IO) {
         runCatching {
             val conn = (URL("$ENDPOINT?ping=1").openConnection() as HttpURLConnection).apply {
@@ -73,7 +65,6 @@ object AiClient {
             }
         }.getOrDefault(false)
     }
-
     suspend fun fetchWallet(deviceId: String): WalletState = withContext(Dispatchers.IO) {
         val conn = (URL("$ENDPOINT?wallet=1&device=$deviceId").openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
@@ -90,16 +81,20 @@ object AiClient {
             conn.disconnect()
         }
     }
-
     suspend fun redeemPromo(deviceId: String, promoCode: String): WalletState = withContext(Dispatchers.IO) {
         val body = JSONObject()
             .put("action", "redeem_promo")
             .put("device_id", deviceId)
             .put("code", promoCode.trim())
-        val resp = postJson(body, readTimeoutMs = 12_000)
-        parseWallet(resp)
+        parseWallet(postJson(body, readTimeoutMs = 12_000))
     }
-
+    suspend fun transferWallet(deviceId: String, transferCode: String): WalletState = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("action", "transfer_wallet")
+            .put("device_id", deviceId)
+            .put("code", transferCode.trim())
+        parseWallet(postJson(body, readTimeoutMs = 12_000))
+    }
     suspend fun sendFeedback(deviceId: String, text: String, log: String): Boolean = withContext(Dispatchers.IO) {
         runCatching {
             val body = JSONObject()
@@ -108,8 +103,7 @@ object AiClient {
                 .put("phone", "${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE})")
                 .put("text", text)
                 .put("log", log)
-            val resp = postJson(body, readTimeoutMs = 12_000)
-            resp.optBoolean("ok", false)
+            postJson(body, readTimeoutMs = 12_000).optBoolean("ok", false)
         }.getOrDefault(false)
     }
     suspend fun analyze(
@@ -137,6 +131,9 @@ object AiClient {
         if (direct != null) {
             return@withContext unwrapRecord(direct)
         }
+        resumeJob(jobId)
+    }
+    suspend fun resumeJob(jobId: String): DiagResult = withContext(Dispatchers.IO) {
         val deadline = System.currentTimeMillis() + 150_000L
         var networkFails = 0
         while (System.currentTimeMillis() < deadline) {
@@ -157,7 +154,6 @@ object AiClient {
         }
         throw IOException("Не удалось получить ответ от сервера — попробуй ещё раз")
     }
-
     private fun unwrapRecord(json: JSONObject): DiagResult {
         val bal = if (json.has("balance") && !json.isNull("balance")) json.optInt("balance") else null
         val vip = json.optBoolean("is_vip", false)
@@ -167,7 +163,6 @@ object AiClient {
             else -> parseResult(json, bal, vip)
         }
     }
-
     private fun postJson(body: JSONObject, readTimeoutMs: Int): JSONObject {
         val conn = (URL(ENDPOINT).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
@@ -195,7 +190,6 @@ object AiClient {
             conn.disconnect()
         }
     }
-
     private fun checkJob(jobId: String): JSONObject {
         val conn = (URL("$ENDPOINT?id=$jobId").openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
@@ -212,7 +206,6 @@ object AiClient {
             conn.disconnect()
         }
     }
-
     private fun parseWallet(json: JSONObject): WalletState {
         val arr = json.optJSONArray("tx") ?: JSONArray()
         val list = buildList {
@@ -232,11 +225,11 @@ object AiClient {
             balance = json.optInt("balance", 49),
             price = json.optInt("price", 49),
             isVip = json.optBoolean("is_vip", false),
+            transferCode = json.optString("transfer_code"),
             tx = list,
             message = json.optString("message")
         )
     }
-
     private fun parseResult(json: JSONObject, balanceAfter: Int?, isVip: Boolean): DiagResult {
         val causesArr = json.optJSONArray("causes") ?: JSONArray()
         val causes = buildList {
@@ -258,7 +251,7 @@ object AiClient {
             needed = nsObj.optBoolean("needed", false),
             buttonText = nsObj.optString("button_text", "Запись").ifBlank { "Запись" },
             instruction = nsObj.optString("instruction").trim(),
-            durationSec = nsObj.optInt("duration_sec", 15).coerceIn(5, 30),
+            durationSec = nsObj.optInt("duration_sec", 15).coerceIn(5, 60),
             pids = pids
         )
         return DiagResult(
@@ -271,7 +264,6 @@ object AiClient {
             isVip = isVip
         )
     }
-
     private fun JSONArray?.toStringList(): List<String> {
         if (this == null) return emptyList()
         return buildList {
