@@ -1,5 +1,6 @@
 package ru.obdai.scanner
-
+import android.content.Context
+import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -22,8 +23,8 @@ import androidx.compose.ui.unit.sp
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
-
 fun friendlyObdError(err: Throwable): String {
+    if (err is EcuUnreachableException) return err.message.orEmpty()
     val msg = err.message.orEmpty()
     val low = msg.lowercase()
     return when {
@@ -36,7 +37,6 @@ fun friendlyObdError(err: Throwable): String {
         else -> msg.ifBlank { "Ошибка обмена с адаптером OBD-II — проверьте подключение и повторите." }
     }
 }
-
 fun buildDemoSnapshot(carLabel: String, durationSec: Int = 15): JSONObject {
     fun m(pid: String, label: String, min: Double, max: Double, avg: Double, unit: String) =
         JSONObject()
@@ -46,7 +46,6 @@ fun buildDemoSnapshot(carLabel: String, durationSec: Int = 15): JSONObject {
             .put("max", max)
             .put("avg", avg)
             .put("unit", unit)
-
     val metrics = JSONArray()
         .put(m("rpm", "Обороты двигателя", 740.0, 2150.0, 920.0, "об/мин"))
         .put(m("coolant", "Температура ОЖ", 88.0, 91.0, 89.5, "°C"))
@@ -58,15 +57,60 @@ fun buildDemoSnapshot(carLabel: String, durationSec: Int = 15): JSONObject {
         .put(m("throttle", "Положение дросселя", 12.5, 38.0, 16.2, "%"))
         .put(m("timing", "Угол зажигания", 6.5, 24.0, 11.0, "°"))
         .put(m("ctrl_mod_v", "Напряжение модуля ЭБУ", 13.9, 14.2, 14.1, "В"))
-
     return JSONObject()
         .put("demo_mode", true)
         .put("car", carLabel.ifBlank { "Демо-автомобиль 2.0 Бензин" })
+        .put("vin", "JN1TANT31U0000001")
         .put("window_sec", durationSec)
         .put("stored_dtc", JSONArray().put("P0171"))
         .put("pending_dtc", JSONArray())
         .put("metrics", metrics)
 }
+
+fun buildShareReportText(
+    car: String,
+    vin: String,
+    date: String,
+    symptom: String,
+    steps: List<SessionStep>
+): String = buildString {
+    appendLine("Отчёт диагностики RemDoc")
+    if (date.isNotBlank()) appendLine("Дата: $date")
+    appendLine("Автомобиль: ${car.ifBlank { "не указан" }}")
+    if (vin.isNotBlank()) appendLine("VIN: $vin")
+    if (symptom.isNotBlank()) appendLine("Описание: $symptom")
+    appendLine()
+    steps.forEach { st ->
+        appendLine("ШАГ ${st.number} — ${st.label}")
+        if (st.result.summary.isNotBlank()) {
+            appendLine("Вывод: ${st.result.summary}")
+        }
+        if (st.result.causes.isNotEmpty()) {
+            appendLine("Вероятные причины:")
+            st.result.causes.forEachIndexed { idx, c ->
+                appendLine("${idx + 1}. ${c.title}${if (c.text.isNotBlank()) " — ${c.text}" else ""}")
+            }
+        }
+        val checks = st.result.manualChecks.filterNot { it.startsWith("Рекомендации носят справочный характер") }
+        if (checks.isNotEmpty()) {
+            appendLine("Рекомендуемые проверки:")
+            checks.forEachIndexed { idx, line ->
+                appendLine("${idx + 1}. $line")
+            }
+        }
+        appendLine()
+    }
+    append("Сформировано в приложении RemDoc (справочный материал, не заменяет очную диагностику).")
+}
+fun shareDiagReport(context: Context, text: String) {
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_SUBJECT, "Отчёт диагностики RemDoc")
+        putExtra(Intent.EXTRA_TEXT, text)
+    }
+    context.startActivity(Intent.createChooser(intent, "Отправить отчёт диагностики"))
+}
+
 @Composable
 fun WelcomeDialog(
     dontShowAgain: Boolean,
@@ -103,18 +147,13 @@ fun WelcomeDialog(
                                 Text("Диагностика через адаптер OBD-II (ELM327)", fontSize = 12.sp, color = Color(0xFF93C5FD))
                             }
                         }
-                        Text(
-                            "Глубокая диагностика двигателя в разных режимах с учётом поведения авто и истории ремонтов.",
-                            fontSize = 12.sp,
-                            lineHeight = 16.sp,
-                            color = Color.White.copy(alpha = 0.88f)
-                        )
                     }
                 }
                 listOf(
-                    "Вставь адаптер OBD-II (ELM327 или совместимый) в разъём авто, включи зажигание и подключи его в Bluetooth телефона.",
-                    "Укажи автомобиль, двигатель, условия и опиши поведение машины своими словами.",
-                    "Запусти проверку.\nПоказания датчиков и коды ошибок всегда бесплатны во вкладках «Датчики» и «Ошибки»."
+                    "Подключение: Вставь адаптер OBD-II (ELM327 или совместимый) в разъём, включи зажигание и выбери его в Bluetooth (VIN считается сам).",
+                    "Датчики и ошибки — бесплатно: Для обычного просмотра параметров и чтения/сброса кодов нажми на нужную вкладку внизу.",
+                    "Глубокая диагностика: Укажи авто и расскажи о проблеме своими словами, без стеснения — как другу в гараже (можно голосом, повторный тап на микрофон допишет текст). Заведи мотор и нажми «Записать параметры» на холостом ходу (если не заводится — включи «Автомобиль не заводится»).",
+                    "Дополнительные замеры: Программа сама назначит проверки в нужных режимах работы двигателя."
                 ).forEachIndexed { idx, step ->
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {
                         Box(
@@ -150,7 +189,6 @@ fun WelcomeDialog(
         }
     )
 }
-
 @Composable
 fun ConnectHelpDialog(onDismiss: () -> Unit) {
     AlertDialog(
@@ -184,3 +222,4 @@ fun ConnectHelpDialog(onDismiss: () -> Unit) {
         confirmButton = { Button(onClick = onDismiss) { Text("Понятно") } }
     )
 }
+
