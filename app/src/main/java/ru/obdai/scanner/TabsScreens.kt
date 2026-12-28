@@ -1,10 +1,10 @@
 package ru.obdai.scanner
+
 import android.bluetooth.BluetoothDevice
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -13,96 +13,156 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
+
 private val ENGINE_FUEL_OPTIONS = listOf("Бензин", "Дизель", "Газ / ГБО", "Гибрид")
-private data class IdleNormSpec(
-    val rangeLabel: String,
-    val min: Double? = null,
-    val max: Double? = null
-)
-private fun idleNormForPid(pid: String, fuelType: String): IdleNormSpec? {
+
+private fun guidelineForPid(pid: String, fuelType: String): String? {
     val isDiesel = fuelType == "Дизель"
     return when (pid) {
-        "rpm" -> if (isDiesel) IdleNormSpec("700–900 об/мин (прогретый ХХ)", 650.0, 950.0)
-        else IdleNormSpec("650–850 об/мин (прогретый ХХ)", 600.0, 950.0)
-        "coolant" -> if (isDiesel) IdleNormSpec("80–95 °C (рабочая температура)", 75.0, 102.0)
-        else IdleNormSpec("85–102 °C (рабочая температура)", 80.0, 106.0)
-        "load" -> if (isDiesel) IdleNormSpec("15–30 % (без потребителей)", 10.0, 38.0)
-        else IdleNormSpec("15–28 % (без потребителей)", 10.0, 35.0)
-        "ctrl_mod_v" -> IdleNormSpec("13.6–14.5 В (на заведённом авто)", 13.4, 14.8)
-        "stft_b1", "stft_b2" -> if (isDiesel) IdleNormSpec("Не применяется на дизеле")
-        else IdleNormSpec("-7 … +7 % (атмо и турбо)", -10.0, 10.0)
-        "ltft_b1", "ltft_b2" -> if (isDiesel) IdleNormSpec("Не применяется на дизеле")
-        else IdleNormSpec("-8 … +8 % (атмо и турбо)", -10.0, 10.0)
-        "map" -> if (isDiesel) IdleNormSpec("0.95–1.05 бар (атмо и турбо на ХХ)", 0.90, 1.12)
-        else IdleNormSpec("0.28–0.42 бар (атмо и турбо на ХХ)", 0.24, 0.48)
-        "baro" -> IdleNormSpec("0.96–1.03 бар (атмосферное)", 0.92, 1.05)
-        "maf" -> if (isDiesel) IdleNormSpec("8.0–18.0 г/с (зависит от EGR и объёма)", 5.0, 24.0)
-        else IdleNormSpec("1.8–4.5 г/с (~1.3 г/с на 1 л объёма)", 1.3, 6.5)
-        "rail_press" -> if (isDiesel) IdleNormSpec("230–350 бар (Common Rail на ХХ)", 200.0, 400.0)
-        else IdleNormSpec("30–50 бар (прямой впрыск GDI/TSI)", 25.0, 65.0)
-        "fuel_press" -> if (isDiesel) IdleNormSpec("Не применяется на дизеле")
-        else IdleNormSpec("3.0–4.2 бар (низкий контур)", 2.8, 4.6)
-        "throttle" -> if (isDiesel) IdleNormSpec("0–5 % или 80–100 % (заслонка открыта)")
-        else IdleNormSpec("10–18 % (электронный дроссель)", 2.0, 22.0)
-        "timing" -> if (isDiesel) IdleNormSpec("Не применяется на дизеле")
-        else IdleNormSpec("+5 … +15 ° (атмо и турбо на ХХ)", 2.0, 20.0)
-        "iat" -> IdleNormSpec("+15 … +55 °C (зависит от погоды)", -30.0, 65.0)
-        "fuel_lvl" -> IdleNormSpec("10–100 % (справочно)", 8.0, 100.0)
-        "speed" -> IdleNormSpec("0 км/ч (на стоящем авто)", 0.0, 0.0)
+        "rpm" -> "Прогретый ХХ: 650–900 об/мин (на холодную выше)"
+        "coolant" -> "Рабочая зона: 80–102 °C (тревога > 108 °C)"
+        "load" -> "Справочно (зависит от потребителей)"
+        "ctrl_mod_v", "battery_v" -> "На заведённом авто: 13.4–14.8 В (тревога < 12.5 / > 15.2 В)"
+        "stft_b1", "stft_b2" -> if (isDiesel) "Не применяется на дизеле"
+        else "Ориентир: -10 … +10 % (тревога за ±20 %)"
+        "ltft_b1", "ltft_b2" -> if (isDiesel) "Не применяется на дизеле"
+        else "Ориентир: -10 … +10 % (тревога за ±20 %)"
+        "map" -> if (isDiesel) "Ориентир ХХ: 0.70–1.05 бар (зависит от EGR/заслонки)"
+        else "Ориентир ХХ: 0.25–0.45 бар"
+        "baro" -> "Справочно (зависит от погоды и высоты)"
+        "maf" -> "Бензин ~1.2–1.5 г/с на 1 л; дизель 6–25 г/с (зависит от объёма и EGR)"
+        "rail_press" -> if (isDiesel) "Справочно (зависит от системы Common Rail)"
+        else "Справочно (зависит от модификации GDI/TSI)"
+        "fuel_press" -> if (isDiesel) "Не применяется на дизеле"
+        else "Справочно (низкий контур)"
+        "throttle" -> "Справочно (зависит от типа дросселя и EGR)"
+        "timing" -> if (isDiesel) "Не применяется на дизеле"
+        else "Справочно (меняется на ХХ для стабилизации)"
+        "iat" -> "Справочно (зависит от погоды; тревога > 70 °C)"
+        "fuel_lvl" -> "Справочно"
+        "speed" -> "Справочно (0 км/ч на стоянке)"
         else -> null
     }
 }
-private fun evaluateIdleState(valueStr: String, spec: IdleNormSpec?): Boolean? {
-    val min = spec?.min ?: return null
-    val max = spec.max ?: return null
-    val num = valueStr.replace(",", ".").toDoubleOrNull() ?: return null
-    return num in min..max
+
+private fun isEmergencyValue(pid: String, valueStr: String, fuelType: String): Boolean {
+    val num = valueStr.replace(",", ".").toDoubleOrNull() ?: return false
+    val isDiesel = fuelType == "Дизель"
+    return when (pid) {
+        "coolant" -> num > 108.0
+        "iat" -> num > 70.0
+        "ctrl_mod_v", "battery_v" -> num < 12.5 || num > 15.2
+        "stft_b1", "stft_b2", "ltft_b1", "ltft_b2" -> !isDiesel && (num < -20.0 || num > 20.0)
+        else -> false
+    }
 }
+
+@Composable
+private fun FreeBadge(text: String) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = Color(0xFFECFDF5),
+        border = BorderStroke(1.dp, Color(0xFFA7F3D0)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Text(
+            text = text,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            color = Color(0xFF065F46),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+        )
+    }
+}
+
+@Composable
+private fun DiagPromoCard(text: String, onClick: () -> Unit) {
+    Surface(
+        shape = CardRadius,
+        color = RemDocColors.Card,
+        border = BorderStroke(1.dp, RemDocColors.Border),
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)
+    ) {
+        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+            Box(Modifier.width(3.dp).fillMaxHeight().background(RemDocColors.Primary))
+            Text(
+                text = text,
+                fontSize = 12.5.sp,
+                lineHeight = 18.sp,
+                color = RemDocColors.Ink,
+                modifier = Modifier.padding(12.dp)
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LiveParamsTab(
     device: BluetoothDevice?,
     busy: Boolean,
+    streaming: Boolean,
+    rows: List<LivePidRow>,
+    status: String,
     testerMode: Boolean,
     fuelType: String,
     fuelAutoDetected: Boolean,
     fuelLocked: Boolean,
     onFuelTypeChange: (String) -> Unit,
-    onFuelAutoDetected: (String) -> Unit,
-    onBusyChange: (Boolean) -> Unit
+    onToggleStream: () -> Unit,
+    onShowDemo: () -> Unit,
+    onGoToDiag: () -> Unit
 ) {
-    val scope = rememberCoroutineScope()
-    var rows by remember { mutableStateOf<List<LivePidRow>>(emptyList()) }
-    var status by remember { mutableStateOf("Нажми «Обновить датчики», чтобы считать текущие показатели.") }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        FreeBadge("Показания датчиков в реальном времени • бесплатно")
+
         Card(shape = CardRadius, colors = remDocCardColors(), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                    Text("Выберите тип двигателя", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = RemDocColors.Ink)
+                Row(
+                    Modifier.fillMaxWidth(),
+                    Arrangement.SpaceBetween,
+                    Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Выберите тип двигателя",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = RemDocColors.Ink,
+                        modifier = Modifier.weight(1f)
+                    )
                     if (fuelLocked) {
-                        Text("Зафиксировано в сессии", fontSize = 11.sp, color = RemDocColors.Muted)
+                        Text("Зафиксировано", fontSize = 11.sp, color = RemDocColors.Muted)
                     } else if (fuelAutoDetected && fuelType.isNotBlank()) {
-                        Text("определено по ЭБУ", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = Color(0xFF16A34A))
+                        Text(
+                            "определено по ЭБУ",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = RemDocColors.OkDot
+                        )
                     }
                 }
-                Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     ENGINE_FUEL_OPTIONS.forEach { fuel ->
                         FilterChip(
                             selected = fuelType == fuel,
                             enabled = !fuelLocked,
+                            colors = remDocChipColors(),
                             onClick = { onFuelTypeChange(if (fuelType == fuel) "" else fuel) },
-                            label = { Text(fuel) }
+                            label = { Text(fuel, fontSize = 12.5.sp, maxLines = 1, softWrap = false) }
                         )
                     }
                 }
                 if (fuelType.isBlank()) {
                     Text(
-                        "Выберите тип двигателя вручную или нажмите «Обновить датчики» — приложение попробует определить его по ЭБУ автоматически.",
+                        "Выберите тип двигателя вручную или подключите адаптер — приложение попробует определить его по ЭБУ автоматически.",
                         fontSize = 11.5.sp,
                         lineHeight = 16.sp,
                         color = RemDocColors.Muted
@@ -110,82 +170,70 @@ fun LiveParamsTab(
                 }
             }
         }
+
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
             Button(
-                enabled = !busy && device != null,
+                enabled = (!busy || streaming) && device != null,
                 shape = FieldRadius,
-                onClick = {
-                    val dev = device ?: return@Button
-                    onBusyChange(true); status = "Читаю датчики..."
-                    scope.launch {
-                        runCatching { Elm327Engine(dev).readLiveTable() }
-                            .onSuccess { res ->
-                                rows = res.rows
-                                if (fuelType.isBlank() && !fuelLocked && !res.detectedFuel.isNullOrBlank()) {
-                                    onFuelAutoDetected(res.detectedFuel)
-                                }
-                                status = if (res.rows.isEmpty()) "Датчики не ответили." else "Показания обновлены (ориентиры нормы указаны для прогретого ХХ)."
-                            }
-                            .onFailure { status = friendlyObdError(it) }
-                        onBusyChange(false)
-                    }
+                colors = if (streaming) {
+                    ButtonDefaults.buttonColors(containerColor = RemDocColors.Danger, contentColor = Color.White)
+                } else {
+                    ButtonDefaults.buttonColors()
                 },
+                onClick = onToggleStream,
                 modifier = Modifier.weight(1f).height(48.dp)
-            ) { Text("Обновить датчики") }
+            ) {
+                Text(
+                    if (streaming) "Остановить поток" else "Поток (Live)",
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             if (testerMode) {
                 OutlinedButton(
-                    enabled = !busy,
+                    enabled = !busy || streaming,
                     shape = CircleShape,
                     contentPadding = PaddingValues(0.dp),
-                    onClick = {
-                        val isD = fuelType == "Дизель"
-                        rows = if (isD) {
-                            listOf(
-                                LivePidRow("rpm", "Обороты двигателя", "760", "об/мин"),
-                                LivePidRow("coolant", "Температура ОЖ", "86", "°C"),
-                                LivePidRow("rail_press", "Давление в топливной рампе", "285", "бар"),
-                                LivePidRow("map", "Давление во впуске MAP", "1.01", "бар"),
-                                LivePidRow("maf", "Расход воздуха MAF", "13.4", "г/с"),
-                                LivePidRow("ctrl_mod_v", "Напряжение модуля ЭБУ", "14.1", "В")
-                            )
-                        } else {
-                            listOf(
-                                LivePidRow("rpm", "Обороты двигателя", "740", "об/мин"),
-                                LivePidRow("coolant", "Температура ОЖ", "90", "°C"),
-                                LivePidRow("ltft_b1", "Долгосроч. коррекция Б1", "11.8", "%"),
-                                LivePidRow("stft_b1", "Краткосроч. коррекция Б1", "2.4", "%"),
-                                LivePidRow("map", "Давление во впуске MAP", "0.33", "бар"),
-                                LivePidRow("ctrl_mod_v", "Напряжение модуля ЭБУ", "14.0", "В")
-                            )
-                        }
-                        status = "Показаны демо-датчики (режим тестировщика)."
-                    },
+                    onClick = onShowDemo,
                     modifier = Modifier.size(48.dp)
                 ) { Text("Д", fontWeight = FontWeight.Bold) }
             }
         }
-        Text(status, style = MaterialTheme.typography.bodySmall, color = RemDocColors.Muted)
+
+        if (status.isNotBlank()) {
+            Text(status, style = MaterialTheme.typography.bodySmall, color = RemDocColors.Muted)
+        }
+
         if (rows.isNotEmpty()) {
             Card(shape = CardRadius, colors = remDocCardColors(), modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     rows.forEachIndexed { index, row ->
                         if (index > 0) HorizontalDivider(color = RemDocColors.Border)
-                        val norm = idleNormForPid(row.pid, fuelType)
-                        val inRange = if (fuelType.isNotBlank()) evaluateIdleState(row.value, norm) else null
-                        val valueColor = when (inRange) {
-                            true -> Color(0xFF16A34A)
-                            false -> Color(0xFFD97706)
-                            null -> RemDocColors.Primary
-                        }
-                        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(row.label, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = RemDocColors.Ink)
-                                if (norm != null) {
+                        val hint = guidelineForPid(row.pid, fuelType)
+                        val emergency = isEmergencyValue(row.pid, row.value, fuelType)
+                        val valueColor = if (emergency) RemDocColors.Danger else RemDocColors.Primary
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            Arrangement.SpaceBetween,
+                            Alignment.CenterVertically
+                        ) {
+                            Column(
+                                Modifier.weight(1f).padding(end = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    row.label,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = RemDocColors.Ink
+                                )
+                                if (hint != null) {
                                     Text(
-                                        "Норма ХХ: ${norm.rangeLabel}",
+                                        hint,
                                         fontSize = 11.5.sp,
                                         lineHeight = 15.sp,
-                                        color = RemDocColors.Muted
+                                        color = if (emergency) RemDocColors.Danger else RemDocColors.Muted
                                     )
                                 }
                             }
@@ -199,6 +247,8 @@ fun LiveParamsTab(
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = valueColor,
+                                    maxLines = 1,
+                                    softWrap = false,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                                 )
                             }
@@ -206,33 +256,42 @@ fun LiveParamsTab(
                     }
                 }
             }
+
+            DiagPromoCard(
+                text = "Нормы зависят от объёма, наддува и прошивки ЭБУ. Точные эталонные значения именно под ваш двигатель и поиск скрытых отклонений доступны в разделе Глубокая диагностика ›",
+                onClick = onGoToDiag
+            )
         }
     }
 }
+
 @Composable
 fun DtcTab(
     device: BluetoothDevice?,
     busy: Boolean,
     testerMode: Boolean,
+    stored: List<String>,
+    pending: List<String>,
+    status: String,
     erasedArchive: List<String>,
     includeErased: Boolean,
     onToggleIncludeErased: (Boolean) -> Unit,
-    onArchiveErased: (List<String>) -> Unit,
-    onBusyChange: (Boolean) -> Unit
+    onReadDtcs: () -> Unit,
+    onClearDtcs: () -> Unit,
+    onShowDemo: () -> Unit,
+    onGoToDiag: () -> Unit
 ) {
-    val scope = rememberCoroutineScope()
-    var stored by remember { mutableStateOf<List<String>>(emptyList()) }
-    var pending by remember { mutableStateOf<List<String>>(emptyList()) }
-    var status by remember { mutableStateOf("Нажми «Прочитать ошибки» при включённом зажигании.") }
     var askClear by remember { mutableStateOf(false) }
+
     if (askClear) {
         AlertDialog(
             onDismissRequest = { askClear = false },
+            containerColor = RemDocColors.Card,
             title = { Text("Сбросить ошибки ЭБУ?") },
             text = {
                 Text(
                     "Коды будут очищены из памяти блока, а текущий список сохранится ниже как архив. " +
-                        "Сбрасывайте ошибки только после фиксации причин.",
+                        "Сбрасывать лучше при включённом зажигании и заглушённом двигателе, только после фиксации причин.",
                     style = MaterialTheme.typography.bodySmall
                 )
             },
@@ -240,79 +299,79 @@ fun DtcTab(
             confirmButton = {
                 Button(onClick = {
                     askClear = false
-                    val before = (stored + pending).distinct()
-                    val dev = device
-                    if (dev == null) {
-                        if (before.isNotEmpty()) onArchiveErased(before)
-                        stored = emptyList(); pending = emptyList()
-                        status = "Демо-ошибки сброшены и перенесены в архив ниже."
-                        return@Button
-                    }
-                    onBusyChange(true); status = "Сбрасываю ошибки..."
-                    scope.launch {
-                        runCatching { Elm327Engine(dev).clearDtcs() }
-                            .onSuccess {
-                                if (before.isNotEmpty()) onArchiveErased(before)
-                                stored = emptyList(); pending = emptyList()
-                                status = "Коды сброшены. Предыдущие сохранены в архив ниже."
-                            }
-                            .onFailure { status = friendlyObdError(it) }
-                        onBusyChange(false)
-                    }
+                    onClearDtcs()
                 }) { Text("Сбросить") }
             }
         )
     }
+
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        FreeBadge("Чтение и сброс кодов неисправностей • бесплатно")
+
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
             Button(
                 enabled = !busy && device != null,
                 shape = FieldRadius,
-                onClick = {
-                    val dev = device ?: return@Button
-                    onBusyChange(true); status = "Читаю коды неисправностей..."
-                    scope.launch {
-                        runCatching { Elm327Engine(dev).readDtcLists() }
-                            .onSuccess { (s, p) ->
-                                stored = s; pending = p
-                                status = if (s.isEmpty() && p.isEmpty()) "Активных и ожидающих ошибок нет." else "Чтение завершено."
-                            }
-                            .onFailure { status = friendlyObdError(it) }
-                        onBusyChange(false)
-                    }
-                },
+                contentPadding = PaddingValues(horizontal = 12.dp),
+                onClick = onReadDtcs,
                 modifier = Modifier.weight(1f).height(48.dp)
-            ) { Text("Прочитать ошибки") }
+            ) { Text("Прочитать", maxLines = 1, softWrap = false) }
             OutlinedButton(
                 enabled = !busy && (device != null || testerMode) && (stored.isNotEmpty() || pending.isNotEmpty()),
                 shape = FieldRadius,
+                contentPadding = PaddingValues(horizontal = 12.dp),
                 onClick = { askClear = true },
                 modifier = Modifier.height(48.dp)
-            ) { Text("Сбросить") }
+            ) { Text("Сбросить", maxLines = 1, softWrap = false) }
             if (testerMode) {
                 OutlinedButton(
                     enabled = !busy,
                     shape = CircleShape,
                     contentPadding = PaddingValues(0.dp),
-                    onClick = {
-                        stored = listOf("P0171", "P0300")
-                        pending = listOf("P0420")
-                        status = "Показаны демо-ошибки (режим тестировщика)."
-                    },
+                    onClick = onShowDemo,
                     modifier = Modifier.size(48.dp)
                 ) { Text("Д", fontWeight = FontWeight.Bold) }
             }
         }
-        Text(status, style = MaterialTheme.typography.bodySmall, color = RemDocColors.Muted)
+
+        if (status.isNotBlank()) {
+            Text(status, style = MaterialTheme.typography.bodySmall, color = RemDocColors.Muted)
+        }
+
         DtcGroupCard("Активные (сохранённые)", stored)
         DtcGroupCard("Ожидающие (неподтверждённые)", pending)
+
+        if (stored.isNotEmpty() || pending.isNotEmpty()) {
+            DiagPromoCard(
+                text = "Код ошибки указывает только на узел, но не называет виновника. Проверить датчики в работе и найти точную причину — Перейти в Разбор ›",
+                onClick = onGoToDiag
+            )
+        }
+
         if (erasedArchive.isNotEmpty()) {
             Card(shape = CardRadius, colors = remDocCardColors(), modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Сброшенные перед диагностикой", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = RemDocColors.Ink)
-                    Text(erasedArchive.joinToString(", "), style = MaterialTheme.typography.bodyMedium, color = RemDocColors.Primary)
-                    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                        Text("Передать их в разбор", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    Text(
+                        "Сброшенные перед диагностикой",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = RemDocColors.Ink
+                    )
+                    Text(
+                        erasedArchive.joinToString(", "),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = RemDocColors.Primary
+                    )
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        Arrangement.SpaceBetween,
+                        Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Передать их в разбор",
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f)
+                        )
                         Switch(checked = includeErased, onCheckedChange = onToggleIncludeErased)
                     }
                 }
@@ -320,10 +379,11 @@ fun DtcTab(
         }
     }
 }
+
 @Composable
 private fun DtcGroupCard(title: String, codes: List<String>) {
     Card(shape = CardRadius, colors = remDocCardColors(), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = RemDocColors.Ink)
             if (codes.isEmpty()) {
                 Text("Нет кодов", style = MaterialTheme.typography.bodySmall, color = RemDocColors.Muted)
@@ -335,18 +395,36 @@ private fun DtcGroupCard(title: String, codes: List<String>) {
                         border = BorderStroke(1.dp, RemDocColors.Border),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(code, Modifier.padding(horizontal = 12.dp, vertical = 8.dp), fontWeight = FontWeight.SemiBold, color = RemDocColors.Ink)
+                        Column(
+                            Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                code,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = RemDocColors.DeepBlue
+                            )
+                            Text(
+                                DtcDictionary.describe(code),
+                                fontSize = 12.5.sp,
+                                lineHeight = 17.sp,
+                                color = RemDocColors.Ink
+                            )
+                        }
                     }
                 }
             }
         }
     }
 }
+
 @Composable
 fun MoreTab(
     deviceId: String,
     lastRawLog: String,
     walletBalance: Int,
+    isVip: Boolean = false,
     historyCount: Int,
     testerMode: Boolean,
     onToggleTesterMode: () -> Unit,
@@ -361,12 +439,17 @@ fun MoreTab(
     var feedbackStatus by remember { mutableStateOf("") }
     var aboutTapCount by remember { mutableIntStateOf(0) }
     var testerNotice by remember { mutableStateOf("") }
+
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Card(shape = CardRadius, colors = remDocCardColors(), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Кошелёк и балансы", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = RemDocColors.Ink)
                 Text(
-                    "Текущий остаток: $walletBalance ₽\n1 глубокая диагностика с полным разбором и доп. проверками = 49 ₽. Просмотр датчиков и кодов ошибок — бесплатно.",
+                    if (isVip) {
+                        "Статус: Безлимит (VIP) • остаток счёта: $walletBalance ₽\nПросмотр датчиков и кодов ошибок — бесплатно."
+                    } else {
+                        "Текущий остаток: $walletBalance ₽\n1 глубокая диагностика с полным разбором и доп. проверками = 49 ₽. Просмотр датчиков и кодов ошибок — бесплатно."
+                    },
                     fontSize = 13.sp,
                     lineHeight = 18.sp,
                     color = RemDocColors.Muted
@@ -376,6 +459,7 @@ fun MoreTab(
                 }
             }
         }
+
         Card(shape = CardRadius, colors = remDocCardColors(), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("История диагностик", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = RemDocColors.Ink)
@@ -390,6 +474,7 @@ fun MoreTab(
                 }
             }
         }
+
         Card(shape = CardRadius, colors = remDocCardColors(), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Поддержка и обратная связь", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = RemDocColors.Ink)
@@ -400,9 +485,11 @@ fun MoreTab(
                     color = RemDocColors.Muted
                 )
                 if (!feedbackOpen) {
-                    OutlinedButton(onClick = { feedbackOpen = true; feedbackStatus = "" }, shape = FieldRadius, modifier = Modifier.fillMaxWidth()) {
-                        Text("Сообщить о проблеме")
-                    }
+                    OutlinedButton(
+                        onClick = { feedbackOpen = true; feedbackStatus = "" },
+                        shape = FieldRadius,
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Сообщить о проблеме") }
                 } else {
                     OutlinedTextField(
                         value = feedbackText,
@@ -416,7 +503,11 @@ fun MoreTab(
                     )
                     if (lastRawLog.isNotEmpty()) {
                         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                            Text("Прикрепить технический лог последнего замера", fontSize = 12.5.sp, modifier = Modifier.weight(1f))
+                            Text(
+                                "Прикрепить технический лог последнего замера",
+                                fontSize = 12.5.sp,
+                                modifier = Modifier.weight(1f)
+                            )
                             Switch(checked = includeLog, onCheckedChange = { includeLog = it })
                         }
                     }
@@ -444,10 +535,11 @@ fun MoreTab(
                     }
                 }
                 if (feedbackStatus.isNotEmpty()) {
-                    Text(feedbackStatus, fontSize = 12.5.sp, color = Color(0xFF16A34A))
+                    Text(feedbackStatus, fontSize = 12.5.sp, color = RemDocColors.OkDot)
                 }
             }
         }
+
         Card(shape = CardRadius, colors = remDocCardColors(), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
@@ -468,7 +560,17 @@ fun MoreTab(
                 if (testerNotice.isNotEmpty()) {
                     Text(testerNotice, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = RemDocColors.Primary)
                 }
-                Text("Глубокая диагностика двигателя по OBD-II в разных режимах с пошаговым планом проверки.", fontSize = 13.sp, color = RemDocColors.Muted)
+                Text(
+                    "Глубокая диагностика двигателя по OBD-II в разных режимах с пошаговым планом проверки.",
+                    fontSize = 13.sp,
+                    color = RemDocColors.Muted
+                )
+                Text(
+                    "Приложение автоматически отправляет обезличенные технические отчёты о сбоях связи с диагностическим адаптером для повышения стабильности работы.",
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp,
+                    color = RemDocColors.Muted
+                )
                 Text(
                     "Рекомендации носят справочный характер и не заменяют очную диагностику. Все упоминания стандартов и совместимости используются исключительно в информационных целях.",
                     fontSize = 11.5.sp,
