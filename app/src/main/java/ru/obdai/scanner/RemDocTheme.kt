@@ -103,6 +103,5 @@ fun remDocChipColors(): SelectableChipColors = FilterChipDefaults.filterChipColo
     selectedLabelColor = RemDocColors.DeepBlue,
     disabledContainerColor = RemDocColors.InputFill,
     disabledLabelColor = RemDocColors.Muted,
-    disabledSelectedContainerColor = RemDocColors.SoftBlue.copy(alpha = 0.6f),
-    disabledSelectedLabelColor = RemDocColors.DeepBlue.copy(alpha = 0.7f)
+    disabledSelectedContainerColor = RemDocColors.SoftBlue.copy(alpha = 0.6f)
 )
