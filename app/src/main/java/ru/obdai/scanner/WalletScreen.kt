@@ -1,6 +1,9 @@
 package ru.obdai.scanner
+
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -18,6 +21,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
+
+private const val LEGAL_BASE_URL = "https://obd-ai-proxy.kaknefigdelat163.workers.dev"
+
 private fun shareTransferCode(context: Context, code: String) {
     val text = "Код переноса кошелька RemDoc: $code (сохраните в VK, MAX или Заметки, чтобы не потерять баланс при замене телефона)"
     val intent = Intent(Intent.ACTION_SEND).apply {
@@ -27,6 +33,16 @@ private fun shareTransferCode(context: Context, code: String) {
     }
     context.startActivity(Intent.createChooser(intent, "Сохранить код переноса"))
 }
+
+private fun openLegalUrl(context: Context, path: String) {
+    runCatching {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(LEGAL_BASE_URL + path))
+        context.startActivity(intent)
+    }.onFailure {
+        Toast.makeText(context, "Не удалось открыть ссылку — нет браузера", Toast.LENGTH_SHORT).show()
+    }
+}
+
 @Composable
 fun WalletScreen(
     deviceId: String,
@@ -49,10 +65,12 @@ fun WalletScreen(
     var saveCodePrompt by remember { mutableStateOf<WalletState?>(null) }
     val isVip = wallet?.isVip == true
     val myCode = wallet?.transferCode.orEmpty()
+
     saveCodePrompt?.let { st ->
         val codeToSave = st.transferCode.ifBlank { myCode }
         AlertDialog(
             onDismissRequest = { saveCodePrompt = null },
+            containerColor = RemDocColors.Card,
             title = { Text("Сохраните код переноса") },
             text = {
                 Text(
@@ -74,15 +92,17 @@ fun WalletScreen(
             }
         )
     }
+
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
             Text("Кошелёк RemDoc", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = RemDocColors.Ink)
             TextButton(onClick = onBack) { Text("Назад") }
         }
         Box(
-            Modifier.fillMaxWidth()
+            Modifier
+                .fillMaxWidth()
                 .clip(RoundedCornerShape(18.dp))
-                .background(Brush.horizontalGradient(listOf(Color(0xFF0F172A), Color(0xFF1E3A8A))))
+                .background(Brush.horizontalGradient(listOf(Color(0xFF0F172A), RemDocColors.DeepBlue)))
                 .padding(16.dp)
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -154,7 +174,7 @@ fun WalletScreen(
                     Text(
                         note,
                         fontSize = 12.5.sp,
-                        color = if (noteIsError) Color(0xFFB91C1C) else Color(0xFF16A34A)
+                        color = if (noteIsError) RemDocColors.Danger else RemDocColors.OkDot
                     )
                 }
             }
@@ -218,7 +238,7 @@ fun WalletScreen(
                     Text(
                         transferNote,
                         fontSize = 12.5.sp,
-                        color = if (transferIsError) Color(0xFFB91C1C) else Color(0xFF16A34A)
+                        color = if (transferIsError) RemDocColors.Danger else RemDocColors.OkDot
                     )
                 }
                 Text(
@@ -233,7 +253,7 @@ fun WalletScreen(
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Тарифы", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = RemDocColors.Ink)
                 Text(
-                    "При первом запуске начислено 49 ₽. Онлайн-пополнение картой и СБП откроется после завершения тестирования.",
+                    "При первом запуске начислен 1 бесплатный разбор (49 ₽). Онлайн-пополнение картой и СБП откроется после завершения тестирования.",
                     fontSize = 12.5.sp,
                     lineHeight = 17.sp,
                     color = RemDocColors.Muted
@@ -262,6 +282,23 @@ fun WalletScreen(
                         }
                     }
                 }
+                HorizontalDivider(color = RemDocColors.Border)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "Пользовательское соглашение (Оферта) ›",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = RemDocColors.Primary,
+                        modifier = Modifier.clickable { openLegalUrl(context, "/offer") }.padding(vertical = 4.dp)
+                    )
+                    Text(
+                        "Политика конфиденциальности ›",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = RemDocColors.Primary,
+                        modifier = Modifier.clickable { openLegalUrl(context, "/privacy") }.padding(vertical = 4.dp)
+                    )
+                }
             }
         }
         Card(shape = CardRadius, colors = remDocCardColors(), modifier = Modifier.fillMaxWidth()) {
@@ -273,12 +310,23 @@ fun WalletScreen(
                 } else {
                     list.forEachIndexed { idx, item ->
                         if (idx > 0) HorizontalDivider(color = RemDocColors.Border)
-                        val hasSaved = item.sessionId.isNotBlank() && item.sessionId in savedSessionIds
                         val isDiagTx = item.sessionId.isNotBlank()
+                        val hasSaved = isDiagTx && item.sessionId in savedSessionIds
                         Row(
-                            Modifier.fillMaxWidth()
-                                .let { m -> if (isDiagTx) m.clickable { onOpenSavedSession(item.sessionId) } else m }
-                                .padding(vertical = 2.dp),
+                            Modifier
+                                .fillMaxWidth()
+                                .let { m ->
+                                    if (isDiagTx) {
+                                        m.clickable {
+                                            if (hasSaved) {
+                                                onOpenSavedSession(item.sessionId)
+                                            } else {
+                                                Toast.makeText(context, "Разбор удалён с устройства", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    } else m
+                                }
+                                .padding(vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
@@ -294,13 +342,14 @@ fun WalletScreen(
                                     color = if (hasSaved) RemDocColors.Primary else RemDocColors.Muted
                                 )
                             }
+                            val isVipTx = item.amount == 0 && item.title.contains("VIP")
                             val sign = if (item.amount > 0) "+" else ""
-                            val col = if (item.amount > 0) Color(0xFF16A34A) else RemDocColors.Ink
+                            val col = if (item.amount > 0 || isVipTx) RemDocColors.OkDot else RemDocColors.Ink
                             Text(
-                                if (item.amount == 0 && item.title.contains("VIP")) "VIP" else "$sign${item.amount} ₽",
+                                if (isVipTx) "VIP" else "$sign${item.amount} ₽",
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (item.amount == 0 && item.title.contains("VIP")) Color(0xFF16A34A) else col
+                                color = col
                             )
                         }
                     }
