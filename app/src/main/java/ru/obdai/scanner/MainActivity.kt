@@ -907,7 +907,8 @@ private fun RemDocApp(
             selectedDevice == null -> "Подключи адаптер ›"
             else -> safeDeviceName(context, selectedDevice)
         }
-    }Scaffold(
+    }
+    Scaffold(
         modifier = Modifier.fillMaxSize().background(RemDocColors.Background),
         containerColor = RemDocColors.Background,
         topBar = {
