@@ -30,19 +30,63 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -56,7 +100,11 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
-import kotlinx.coroutines.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.PrintWriter
@@ -98,7 +146,7 @@ private const val MAX_HISTORY_RECORDS = 30
 private const val MAX_COMPOSITE_CHUNKS = 3
 private const val DEFAULT_SESSION_PRICE = 49
 
-private val FUEL_OPTIONS = listOf("Авто", "Бензин", "Дизель", "ГБО", "Гибрид")
+private val FUEL_OPTIONS = listOf("Авто", "Бензин", "Дизель", "Газ / ГБО", "Гибрид")
 private val CONDITION_TAGS = listOf(
     "На холодную", "На горячую", "Под нагрузкой",
     "После заправки", "После ремонта/ТО", "После мойки / дождя", "После мороза / простоя"
@@ -129,7 +177,9 @@ private fun hasBtConnectPermission(context: Context): Boolean =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) ==
             PackageManager.PERMISSION_GRANTED
-    } else true
+    } else {
+        true
+    }
 
 @SuppressLint("MissingPermission")
 private fun safeDeviceName(context: Context, device: BluetoothDevice?): String {
@@ -137,7 +187,9 @@ private fun safeDeviceName(context: Context, device: BluetoothDevice?): String {
     return try {
         if (hasBtConnectPermission(context)) {
             device.name?.trim().takeUnless { it.isNullOrEmpty() } ?: device.address
-        } else device.address
+        } else {
+            device.address
+        }
     } catch (_: Throwable) {
         runCatching { device.address }.getOrDefault("OBD-адаптер")
     }
@@ -149,7 +201,7 @@ private fun isLikelyObdDevice(context: Context, device: BluetoothDevice): Boolea
     val obdKeys = listOf(
         "obd", "elm", "vlink", "v-link", "vgate", "konnwei", "icar",
         "viecar", "veepeak", "carista", "scan", "ecu", "auto", "diag",
-        "bafx", "nexlink", "mucar", "launch", "think", "hhobd", "stnx"
+        "bafx", "nexlink", "hhobd", "stnx"
     )
     if (obdKeys.any { name.contains(it) }) return true
     return try {
@@ -162,7 +214,9 @@ private fun isLikelyObdDevice(context: Context, device: BluetoothDevice): Boolea
             BluetoothClass.Device.Major.HEALTH,
             BluetoothClass.Device.Major.TOY
         )
-    } catch (_: Throwable) { true }
+    } catch (_: Throwable) {
+        true
+    }
 }
 
 @SuppressLint("MissingPermission")
@@ -182,7 +236,9 @@ private fun loadPairedDevices(context: Context, showAll: Boolean): List<Bluetoot
                     n.contains("vlink") || n.contains("konnwei") || n.contains("icar")
             }.thenBy { safeDeviceName(context, it).lowercase(Locale.ROOT) }
         )
-    } catch (_: Throwable) { emptyList() }
+    } catch (_: Throwable) {
+        emptyList()
+    }
 }
 
 private fun openBluetoothSettings(context: Context) {
@@ -208,10 +264,17 @@ private fun triggerDoubleVibration(context: Context) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 v.vibrate(VibrationEffect.createWaveform(pattern, -1))
             } else {
-                @Suppress("DEPRECATION") v.vibrate(pattern, -1)
+                @Suppress("DEPRECATION")
+                v.vibrate(pattern, -1)
             }
         }
     }
+}
+
+private fun normalizeSavedFuel(raw: String?): String = when (raw?.trim()) {
+    "ГБО", "Газ / ГБО" -> "Газ / ГБО"
+    "Бензин", "Дизель", "Гибрид", "Авто" -> raw.trim()
+    else -> "Авто"
 }
 
 private fun detectFuelFromCarText(carText: String): String? {
@@ -230,15 +293,18 @@ private fun detectFuelFromCarText(carText: String): String? {
     )
     return when {
         diesel.any { t.contains(it) } -> "Дизель"
-        gas.any { t.contains(it) } -> "ГБО"
+        gas.any { t.contains(it) } -> "Газ / ГБО"
         hybrid.any { t.contains(it) } -> "Гибрид"
         petrol.any { t.contains(it) } -> "Бензин"
         else -> null
     }
 }
 
-private fun normalizeFuelForEngine(fuelUi: String): String =
-    if (fuelUi in listOf("Бензин", "Дизель", "ГБО", "Гибрид")) fuelUi else ""
+private fun normalizeFuelForEngine(fuelUi: String): String = when (fuelUi) {
+    "Бензин", "Дизель", "Газ / ГБО", "Гибрид" -> fuelUi
+    "ГБО" -> "Газ / ГБО"
+    else -> ""
+}
 
 private fun buildCarLabel(carInfo: String, carYear: String): String {
     val c = carInfo.trim()
@@ -256,10 +322,9 @@ private fun validateCarAndFuel(carInfo: String, carYear: String, selectedFuel: S
     if (cleanCar.isEmpty()) {
         return CarValidation(blockingError = "Укажите марку, модель и двигатель (например, Kia Rio 1.6).")
     }
-    // Вырезаем годы 1990..2030 ДО проверки 3–4-значных чисел
-    val withoutYears = Regex("\\b(199\\d|20[0-2]\\d|2030)\\b").replace(cleanCar, " ")
-    val onlyDigits = Regex("^[\\d\\s.,\\-_/]+$").matches(withoutYears.trim())
-    val hasModelDigits = Regex("\\b\\d{3,4}\\b").containsMatchIn(withoutYears)
+    val withoutYears = Regex("""\b(199\d|20[0-2]\d|2030)\b""").replace(cleanCar, " ")
+    val onlyDigits = Regex("""^[\d\s.,\-_/]+$""").matches(withoutYears.trim())
+    val hasModelDigits = Regex("""\b\d{3,4}\b""").containsMatchIn(withoutYears)
     if (withoutYears.isBlank() || (onlyDigits && !hasModelDigits)) {
         return CarValidation(blockingError = "Укажите марку и модель автомобиля, а не только цифры или год выпуска.")
     }
@@ -291,7 +356,11 @@ private fun isCancellationError(err: Throwable): Boolean {
     return m.contains("отмен") || m.contains("прерван") || m.contains("cancel")
 }
 
-private fun extractVinFromSnapshot(snap: JSONObject?): String = snap?.optString("vin", "")?.trim().orEmpty()
+private fun extractVinFromSnapshot(snap: JSONObject?): String =
+    snap?.optString("vin", "")?.trim().orEmpty()
+
+private fun metricsCount(snap: JSONObject?): Int =
+    snap?.optJSONArray("metrics")?.length() ?: 0
 
 private fun appendDtcsToSnapshot(
     snap: JSONObject,
@@ -303,53 +372,93 @@ private fun appendDtcsToSnapshot(
     fun mergeArr(key: String, extra: List<String>) {
         val out = mutableListOf<String>()
         snap.optJSONArray(key)?.let { arr ->
-            for (i in 0 until arr.length()) arr.optString(i).trim().takeIf { it.isNotEmpty() && it !in out }?.let(out::add)
+            for (i in 0 until arr.length()) {
+                arr.optString(i).trim().takeIf { it.isNotEmpty() && it !in out }?.let(out::add)
+            }
         }
-        extra.forEach { it.trim().takeIf { c -> c.isNotEmpty() && c !in out }?.let(out::add) }
+        extra.forEach { code ->
+            code.trim().takeIf { it.isNotEmpty() && it !in out }?.let(out::add)
+        }
         snap.put(key, JSONArray(out))
     }
-    mergeArr("dtc_stored", sessionStored)
-    mergeArr("dtc_pending", sessionPending)
+    mergeArr("stored_dtc", sessionStored)
+    mergeArr("pending_dtc", sessionPending)
     if (includeErased && erasedArchive.isNotEmpty()) {
-        snap.put("dtc_erased_archive", JSONArray(erasedArchive.distinct()))
+        snap.put("erased_before_scan", JSONArray(erasedArchive.distinct()))
     }
 }
 
 private fun extractMaxRpmFromSnapshot(snap: JSONObject): Double? {
-    val rpm = snap.optJSONObject("metrics")?.optJSONObject("rpm") ?: return null
-    return when {
-        rpm.has("max") -> rpm.optDouble("max").takeIf { !it.isNaN() }
-        rpm.has("avg") -> rpm.optDouble("avg").takeIf { !it.isNaN() }
-        else -> null
+    val metrics = snap.optJSONArray("metrics")
+    if (metrics != null) {
+        for (i in 0 until metrics.length()) {
+            val item = metrics.optJSONObject(i) ?: continue
+            if (item.optString("pid") == "rpm") {
+                val maxV = item.optDouble("max", Double.NaN)
+                if (!maxV.isNaN()) return maxV
+                val avgV = item.optDouble("avg", Double.NaN)
+                if (!avgV.isNaN()) return avgV
+            }
+        }
     }
+    if (snap.has("max_crank_rpm")) {
+        return snap.optDouble("max_crank_rpm", Double.NaN).takeIf { !it.isNaN() }
+    }
+    return null
 }
 
 private fun mergeCompositeSnapshots(existing: JSONObject?, incoming: JSONObject, note: String): JSONObject {
     if (existing == null) {
         return JSONObject(incoming.toString()).apply {
             put("composite_chunks", 1)
-            if (note.isNotBlank()) put("capture_note", note)
+            if (note.isNotBlank()) put("capture_note", note.trim())
         }
     }
     val merged = JSONObject(existing.toString())
-    merged.put("composite_chunks", (merged.optInt("composite_chunks", 1).coerceAtLeast(1) + 1).coerceAtMost(MAX_COMPOSITE_CHUNKS))
+    val nextChunks = (merged.optInt("composite_chunks", 1).coerceAtLeast(1) + 1).coerceAtMost(MAX_COMPOSITE_CHUNKS)
+    merged.put("composite_chunks", nextChunks)
     val prevNote = merged.optString("capture_note", "").trim()
     val fullNote = listOf(prevNote, note.trim()).filter { it.isNotEmpty() }.joinToString("; ")
     if (fullNote.isNotEmpty()) merged.put("capture_note", fullNote)
     if (incoming.has("battery")) merged.put("battery", incoming.opt("battery"))
     if (incoming.optString("vin", "").isNotBlank()) merged.put("vin", incoming.optString("vin"))
-    if (incoming.optString("fuel_type", "").isNotBlank()) merged.put("fuel_type", incoming.optString("fuel_type"))
+    if (incoming.optString("ecu_detected_fuel", "").isNotBlank()) {
+        merged.put("ecu_detected_fuel", incoming.optString("ecu_detected_fuel"))
+    }
     val win = merged.optInt("window_sec", 0) + incoming.optInt("window_sec", 0)
     if (win > 0) merged.put("window_sec", win)
-    val mTarget = merged.optJSONObject("metrics") ?: JSONObject().also { merged.put("metrics", it) }
-    val mNew = incoming.optJSONObject("metrics") ?: return merged
-    val keys = mNew.keys()
-    while (keys.hasNext()) {
-        val k = keys.next()
-        val nObj = mNew.optJSONObject(k) ?: continue
-        val oObj = mTarget.optJSONObject(k)
+
+    fun mergeCodeArrays(key: String) {
+        val list = mutableListOf<String>()
+        merged.optJSONArray(key)?.let { arr ->
+            for (i in 0 until arr.length()) arr.optString(i).trim().takeIf { it.isNotEmpty() && it !in list }?.let(list::add)
+        }
+        incoming.optJSONArray(key)?.let { arr ->
+            for (i in 0 until arr.length()) arr.optString(i).trim().takeIf { it.isNotEmpty() && it !in list }?.let(list::add)
+        }
+        if (list.isNotEmpty() || merged.has(key) || incoming.has(key)) {
+            merged.put(key, JSONArray(list))
+        }
+    }
+    mergeCodeArrays("stored_dtc")
+    mergeCodeArrays("pending_dtc")
+    mergeCodeArrays("erased_before_scan")
+
+    val oldArr = merged.optJSONArray("metrics") ?: JSONArray()
+    val newArr = incoming.optJSONArray("metrics") ?: JSONArray()
+    val byPid = LinkedHashMap<String, JSONObject>()
+    for (i in 0 until oldArr.length()) {
+        val o = oldArr.optJSONObject(i) ?: continue
+        val pid = o.optString("pid").trim()
+        if (pid.isNotEmpty()) byPid[pid] = JSONObject(o.toString())
+    }
+    for (i in 0 until newArr.length()) {
+        val nObj = newArr.optJSONObject(i) ?: continue
+        val pid = nObj.optString("pid").trim()
+        if (pid.isEmpty()) continue
+        val oObj = byPid[pid]
         if (oObj == null) {
-            mTarget.put(k, JSONObject(nObj.toString()))
+            byPid[pid] = JSONObject(nObj.toString())
         } else {
             val n1 = oObj.optInt("n", 1).coerceAtLeast(1)
             val n2 = nObj.optInt("n", 1).coerceAtLeast(1)
@@ -358,15 +467,16 @@ private fun mergeCompositeSnapshots(existing: JSONObject?, incoming: JSONObject,
             val a1 = oObj.optDouble("avg", Double.NaN)
             val a2 = nObj.optDouble("avg", Double.NaN)
             val c = JSONObject(oObj.toString())
-            if (!minV.isNaN()) c.put("min", Math.round(minV * 100.0) / 100.0)
-            if (!maxV.isNaN()) c.put("max", Math.round(maxV * 100.0) / 100.0)
-            if (!minV.isNaN() && !maxV.isNaN()) c.put("span", Math.round((maxV - minV) * 100.0) / 100.0)
-            if (!a1.isNaN() && !a2.isNaN()) c.put("avg", Math.round(((a1 * n1 + a2 * n2) / (n1 + n2)) * 100.0) / 100.0)
+            if (!minV.isNaN()) c.put("min", kotlin.math.round(minV * 100.0) / 100.0)
+            if (!maxV.isNaN()) c.put("max", kotlin.math.round(maxV * 100.0) / 100.0)
+            if (!minV.isNaN() && !maxV.isNaN()) c.put("span", kotlin.math.round((maxV - minV) * 100.0) / 100.0)
+            if (!a1.isNaN() && !a2.isNaN()) c.put("avg", kotlin.math.round(((a1 * n1 + a2 * n2) / (n1 + n2)) * 100.0) / 100.0)
             c.put("n", n1 + n2)
             if (nObj.has("unit")) c.put("unit", nObj.optString("unit"))
-            mTarget.put(k, c)
+            byPid[pid] = c
         }
     }
+    merged.put("metrics", JSONArray(byPid.values.toList()))
     return merged
 }
 
@@ -377,7 +487,11 @@ private fun saveStringList(prefs: SharedPreferences, key: String, items: List<St
 private fun loadStringList(prefs: SharedPreferences, key: String): List<String> =
     runCatching {
         val arr = JSONArray(prefs.getString(key, null) ?: return emptyList())
-        buildList { for (i in 0 until arr.length()) arr.optString(i).trim().takeIf { it.isNotEmpty() }?.let(::add) }
+        buildList {
+            for (i in 0 until arr.length()) {
+                arr.optString(i).trim().takeIf { it.isNotEmpty() }?.let(::add)
+            }
+        }
     }.getOrDefault(emptyList())
 
 private fun loadJsonObjectOrNull(raw: String?): JSONObject? =
@@ -386,32 +500,30 @@ private fun loadJsonObjectOrNull(raw: String?): JSONObject? =
 private fun loadJsonArrayOrEmpty(raw: String?): JSONArray =
     if (raw.isNullOrBlank()) JSONArray() else runCatching { JSONArray(raw) }.getOrDefault(JSONArray())
 
-private fun extractNextStepSpec(nextStep: JSONObject?): Triple<Int, List<String>, String> {
-    if (nextStep == null) return Triple(15, emptyList(), "idle")
-    val dur = nextStep.optInt("duration_sec", 15).coerceIn(5, 60)
-    val pids = buildList {
-        val arr = nextStep.optJSONArray("pids") ?: return@buildList
-        for (i in 0 until arr.length()) arr.optString(i).trim().takeIf { it.isNotEmpty() }?.let(::add)
-    }
-    return Triple(dur, pids, nextStep.optString("mode", "idle").lowercase(Locale.ROOT))
-}
-
 private fun serializeStepsJson(steps: List<SessionStep>): String {
     val arr = JSONArray()
     steps.forEach { step ->
         val res = step.result
+        val causesArr = JSONArray()
+        res.causes.forEach { c ->
+            causesArr.put(JSONObject().put("title", c.title).put("text", c.text))
+        }
+        val nsObj = JSONObject()
+            .put("needed", res.nextStep.needed)
+            .put("button_text", res.nextStep.buttonText)
+            .put("instruction", res.nextStep.instruction)
+            .put("duration_sec", res.nextStep.durationSec)
+            .put("pids", JSONArray(res.nextStep.pids))
         val obj = JSONObject()
             .put("number", step.number)
             .put("label", step.label)
             .put("summary", res.summary)
-            .put("causes", res.causes)
-            .put("follow_up_questions", res.followUpQuestions)
-            .put("manual_checks", res.manualChecks)
-        if (res.nextStep != null) obj.put("next_step", res.nextStep)
-        val bal: Int? = res.balanceAfter
-        if (bal != null) obj.put("balance_after", bal)
-        val vip: Boolean? = res.isVip
-        if (vip != null) obj.put("is_vip", vip)
+            .put("causes", causesArr)
+            .put("next_step", nsObj)
+            .put("follow_up_questions", JSONArray(res.followUpQuestions))
+            .put("manual_checks", JSONArray(res.manualChecks))
+            .put("is_vip", res.isVip)
+        res.balanceAfter?.let { obj.put("balance_after", it) }
         arr.put(obj)
     }
     return arr.toString()
@@ -424,18 +536,48 @@ private fun deserializeStepsJson(raw: String?): List<SessionStep> {
         buildList {
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
+                val causesArr = o.optJSONArray("causes") ?: JSONArray()
+                val causes = buildList {
+                    for (j in 0 until causesArr.length()) {
+                        val c = causesArr.optJSONObject(j) ?: continue
+                        val title = c.optString("title").trim()
+                        if (title.isNotEmpty()) add(CauseItem(title, c.optString("text").trim()))
+                    }
+                }
+                val nsObj = o.optJSONObject("next_step") ?: JSONObject()
+                val pidsArr = nsObj.optJSONArray("pids") ?: JSONArray()
+                val pids = buildList {
+                    for (j in 0 until pidsArr.length()) {
+                        pidsArr.optString(j).trim().takeIf { it.isNotEmpty() }?.let(::add)
+                    }
+                }
+                val nextStep = NextStepSpec(
+                    needed = nsObj.optBoolean("needed", false),
+                    buttonText = nsObj.optString("button_text", "Запись").ifBlank { "Запись" },
+                    instruction = nsObj.optString("instruction", "").trim(),
+                    durationSec = nsObj.optInt("duration_sec", 15).coerceIn(5, 60),
+                    pids = pids
+                )
+                val qArr = o.optJSONArray("follow_up_questions") ?: JSONArray()
+                val questions = buildList {
+                    for (j in 0 until qArr.length()) qArr.optString(j).trim().takeIf { it.isNotEmpty() }?.let(::add)
+                }
+                val mArr = o.optJSONArray("manual_checks") ?: JSONArray()
+                val checks = buildList {
+                    for (j in 0 until mArr.length()) mArr.optString(j).trim().takeIf { it.isNotEmpty() }?.let(::add)
+                }
                 add(
                     SessionStep(
                         number = o.optInt("number", i + 1),
                         label = o.optString("label", "Шаг ${i + 1}"),
                         result = DiagResult(
                             summary = o.optString("summary", ""),
-                            causes = o.optJSONArray("causes") ?: JSONArray(),
-                            nextStep = o.optJSONObject("next_step"),
-                            followUpQuestions = o.optJSONArray("follow_up_questions") ?: JSONArray(),
-                            manualChecks = o.optJSONArray("manual_checks") ?: JSONArray(),
-                            balanceAfter = if (o.has("balance_after")) o.optInt("balance_after") else null,
-                            isVip = if (o.has("is_vip")) o.optBoolean("is_vip") else null
+                            causes = causes,
+                            nextStep = nextStep,
+                            followUpQuestions = questions,
+                            manualChecks = checks,
+                            balanceAfter = if (o.has("balance_after") && !o.isNull("balance_after")) o.optInt("balance_after") else null,
+                            isVip = o.optBoolean("is_vip", false)
                         )
                     )
                 )
@@ -448,6 +590,16 @@ private fun appendHistoryEntry(current: JSONArray, role: String, text: String): 
     JSONArray(current.toString()).apply {
         put(JSONObject().put("role", role).put("text", text.trim()))
     }
+
+private fun inferStepMode(ns: NextStepSpec): String {
+    val t = (ns.instruction + " " + ns.buttonText).lowercase(Locale.ROOT)
+    return when {
+        t.contains("стартер") || t.contains("прокрут") -> "crank"
+        t.contains("зажиган") && (t.contains("не завод") || t.contains("заглуш")) -> "ignition"
+        t.contains("нагруз") || t.contains("разгон") || t.contains("движен") || t.contains("обор") -> "load"
+        else -> "idle"
+    }
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -481,13 +633,14 @@ class MainActivity : ComponentActivity() {
                     .put("error", "${throwable.javaClass.simpleName}: ${throwable.message.orEmpty()}".take(300))
                     .put("log", "thread=${thread.name}\n${sw.toString().take(1800)}")
                 getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    .edit().putString(KEY_PENDING_CRASH_JSON, obj.toString()).commit()
+                    .edit()
+                    .putString(KEY_PENDING_CRASH_JSON, obj.toString())
+                    .commit()
             }
             prev?.uncaughtException(thread, throwable)
         }
     }
-}
-@OptIn(ExperimentalLayoutApi::class)
+}@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RemDocApp(
     lifecycleOwner: LifecycleOwner,
@@ -508,7 +661,6 @@ private fun RemDocApp(
     var showDevicePicker by remember { mutableStateOf(false) }
     var showAllBtDevices by remember { mutableStateOf(false) }
     var showResetConfirm by remember { mutableStateOf(false) }
-    var showClearDtcConfirm by remember { mutableStateOf(false) }
 
     var btEnabled by remember { mutableStateOf(Elm327Engine.isBluetoothEnabled(context)) }
     var pairedDevices by remember { mutableStateOf(loadPairedDevices(context, showAll = false)) }
@@ -516,7 +668,9 @@ private fun RemDocApp(
         val lastAddr = prefs.getString(KEY_LAST_BT_ADDR, null)
         val initial = if (!lastAddr.isNullOrBlank()) {
             loadPairedDevices(context, showAll = true).firstOrNull { it.address == lastAddr }
-        } else null
+        } else {
+            null
+        }
         mutableStateOf(initial)
     }
     var activeEngine by remember { mutableStateOf<Elm327Engine?>(null) }
@@ -526,16 +680,19 @@ private fun RemDocApp(
 
     var carInfo by remember { mutableStateOf(prefs.getString(KEY_CAR_INFO, "") ?: "") }
     var carYear by remember { mutableStateOf(prefs.getString(KEY_CAR_YEAR, "") ?: "") }
-    val savedFuel = remember { prefs.getString(KEY_FUEL_TYPE, "Авто") ?: "Авто" }
-    var fuelType by remember { mutableStateOf(if (savedFuel in FUEL_OPTIONS) savedFuel else "Авто") }
-    var fuelLocked by remember { mutableStateOf(savedFuel != "Авто" && savedFuel in FUEL_OPTIONS) }
-    var fuelAutoDetected by remember { mutableStateOf<String?>(detectFuelFromCarText(carInfo)) }
+    val savedFuel = remember { normalizeSavedFuel(prefs.getString(KEY_FUEL_TYPE, "Авто")) }
+    var fuelType by remember { mutableStateOf(savedFuel) }
+    var fuelLocked by remember { mutableStateOf(savedFuel != "Авто") }
+    var fuelAutoDetected by remember { mutableStateOf(detectFuelFromCarText(carInfo)) }
     var symptom by remember { mutableStateOf(prefs.getString(KEY_SYMPTOM, "") ?: "") }
     var selectedTags by remember { mutableStateOf(setOf<String>()) }
     var noStartMode by remember { mutableStateOf(false) }
 
     var sessionId by remember {
-        mutableStateOf(prefs.getString(KEY_ACTIVE_SESSION_ID, "")?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString())
+        mutableStateOf(
+            prefs.getString(KEY_ACTIVE_SESSION_ID, "")?.takeIf { it.isNotBlank() }
+                ?: UUID.randomUUID().toString()
+        )
     }
     var sessionVin by remember { mutableStateOf(prefs.getString(KEY_SESSION_VIN, "") ?: "") }
     var savedDraftJson by remember { mutableStateOf(loadJsonObjectOrNull(prefs.getString(KEY_SAVED_DRAFT_JSON, null))) }
@@ -549,7 +706,9 @@ private fun RemDocApp(
     var scrollToStepTrigger by remember { mutableIntStateOf(0) }
     var pendingCaptureNote by remember { mutableStateOf("") }
 
-    var historyRecords by remember { mutableStateOf(DiagHistoryStore.load(prefs.getString(KEY_DIAG_HISTORY_JSON, null))) }
+    var historyRecords by remember {
+        mutableStateOf(DiagHistoryStore.load(prefs.getString(KEY_DIAG_HISTORY_JSON, "") ?: ""))
+    }
     var openedHistorySessionId by remember { mutableStateOf<String?>(null) }
     var testerMode by remember { mutableStateOf(prefs.getBoolean(KEY_TESTER_MODE, false)) }
 
@@ -569,7 +728,7 @@ private fun RemDocApp(
 
     var liveStreaming by remember { mutableStateOf(false) }
     var liveRows by remember { mutableStateOf<List<LivePidRow>>(emptyList()) }
-    var liveStatus by remember { mutableStateOf("Подключите адаптер и нажмите «Старт».") }
+    var liveStatus by remember { mutableStateOf("Подключите адаптер и нажмите «Поток (Live)».") }
 
     var dtcStored by remember { mutableStateOf<List<String>>(emptyList()) }
     var dtcPending by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -599,8 +758,11 @@ private fun RemDocApp(
 
     DisposableEffect(busyScan, liveStreaming) {
         val window = (context as? ComponentActivity)?.window
-        if (busyScan || liveStreaming) window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        else window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (busyScan || liveStreaming) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
         onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }
 
@@ -632,9 +794,12 @@ private fun RemDocApp(
 
     fun clearActiveJobPrefs() {
         prefs.edit()
-            .remove(KEY_ACTIVE_JOB_ID).remove(KEY_ACTIVE_JOB_LABEL)
-            .remove(KEY_ACTIVE_JOB_SID).remove(KEY_ACTIVE_JOB_CAR)
-            .remove(KEY_ACTIVE_JOB_VIN).remove(KEY_ACTIVE_JOB_PROB)
+            .remove(KEY_ACTIVE_JOB_ID)
+            .remove(KEY_ACTIVE_JOB_LABEL)
+            .remove(KEY_ACTIVE_JOB_SID)
+            .remove(KEY_ACTIVE_JOB_CAR)
+            .remove(KEY_ACTIVE_JOB_VIN)
+            .remove(KEY_ACTIVE_JOB_PROB)
             .apply()
     }
 
@@ -707,11 +872,10 @@ private fun RemDocApp(
         clearActiveJobPrefs()
         saveOrUpdateHistoryRecord(sid, car, vin, prob, updatedSteps)
 
-        val newBal: Int? = res.balanceAfter
-        val newVip: Boolean? = res.isVip
-        if (newBal != null || newVip != null) {
+        val newBal = res.balanceAfter
+        if (newBal != null || res.isVip != walletState.isVip) {
             val prevBal = walletState.balance
-            val merged = walletState.copy(balance = newBal ?: walletState.balance, isVip = newVip ?: walletState.isVip)
+            val merged = walletState.copy(balance = newBal ?: walletState.balance, isVip = res.isVip)
             walletState = merged
             persistWalletCache(merged, spentNow = !merged.isVip && newBal != null && newBal < prevBal)
         }
@@ -757,11 +921,13 @@ private fun RemDocApp(
         softBanner = ""
         val carLabel = buildCarLabel(carInfo, carYear)
         val combinedSymptom = buildCombinedSymptom(symptom, selectedTags)
-        val effectiveSymptom = userMessageText?.trim()?.takeIf { it.isNotEmpty() } ?: combinedSymptom
+        val noteOverride = userMessageText?.trim()?.takeIf { it.isNotEmpty() }
+            ?: pendingCaptureNote.trim().takeIf { it.isNotEmpty() }
+        val effectiveSymptom = noteOverride ?: combinedSymptom
         val vinNow = extractVinFromSnapshot(snapshot).ifBlank { sessionVin }
         if (vinNow.isNotBlank()) sessionVin = vinNow
-        if (!userMessageText.isNullOrBlank()) {
-            historyJson = appendHistoryEntry(historyJson, "user", userMessageText)
+        if (noteOverride != null) {
+            historyJson = appendHistoryEntry(historyJson, "user", noteOverride)
         } else if (historyJson.length() == 0 && combinedSymptom.isNotBlank()) {
             historyJson = appendHistoryEntry(historyJson, "user", combinedSymptom)
         }
@@ -770,9 +936,12 @@ private fun RemDocApp(
 
         val jobId = UUID.randomUUID().toString()
         prefs.edit()
-            .putString(KEY_ACTIVE_JOB_ID, jobId).putString(KEY_ACTIVE_JOB_LABEL, stepLabel)
-            .putString(KEY_ACTIVE_JOB_SID, sessionId).putString(KEY_ACTIVE_JOB_CAR, carLabel)
-            .putString(KEY_ACTIVE_JOB_VIN, vinNow).putString(KEY_ACTIVE_JOB_PROB, combinedSymptom)
+            .putString(KEY_ACTIVE_JOB_ID, jobId)
+            .putString(KEY_ACTIVE_JOB_LABEL, stepLabel)
+            .putString(KEY_ACTIVE_JOB_SID, sessionId)
+            .putString(KEY_ACTIVE_JOB_CAR, carLabel)
+            .putString(KEY_ACTIVE_JOB_VIN, vinNow)
+            .putString(KEY_ACTIVE_JOB_PROB, combinedSymptom)
             .apply()
         busyAnalyze = true
         analyzeStatus = "Сопоставляю параметры и историю проверок…"
@@ -809,19 +978,23 @@ private fun RemDocApp(
         }
     }
 
-    fun sendFollowUpReply(replyText: String) {
+    fun sendFollowUpReply(questions: List<String>, replyText: String) {
         val clean = replyText.trim()
         if (clean.isEmpty() || anyBusy) return
-        historyJson = appendHistoryEntry(historyJson, "user", clean)
-        persistActiveSession()
+        val fullNote = if (questions.isNotEmpty()) {
+            "Вопросы: ${questions.joinToString("; ")}\nОтвет владельца: $clean"
+        } else {
+            clean
+        }
         val snap = savedDraftJson ?: lastSnapJson ?: JSONObject().put("car", buildCarLabel(carInfo, carYear))
-        sendDraftToAi(snap, "Уточнение владельца", clean)
+        sendDraftToAi(snap, "Уточнение владельца", fullNote)
     }
 
     fun handleFuelSelection(newFuel: String) {
-        fuelType = newFuel
-        fuelLocked = newFuel != "Авто"
-        prefs.edit().putString(KEY_FUEL_TYPE, newFuel).apply()
+        val normalized = normalizeSavedFuel(newFuel)
+        fuelType = normalized
+        fuelLocked = normalized != "Авто"
+        prefs.edit().putString(KEY_FUEL_TYPE, normalized).apply()
     }
 
     val effectiveFuelForEngine = when {
@@ -863,15 +1036,31 @@ private fun RemDocApp(
             val engine = Elm327Engine(dev)
             activeEngine = engine
             try {
-                val result = withContext(Dispatchers.IO) {
-                    if (noStartMode) engine.scanCranking(10, engineFuel)
-                    else engine.scanSnapshot(carLabel, durationSec, "Под нагрузкой" in selectedTags, engineFuel, emptyList()) { note ->
-                        scope.launch(Dispatchers.Main) { scanStatus = note }
+                val snap: JSONObject
+                val completeness: Int
+                if (noStartMode) {
+                    snap = withContext(Dispatchers.IO) { engine.scanCranking(10, engineFuel) }
+                    completeness = if (metricsCount(snap) > 0) 100 else 50
+                } else {
+                    val scanRes = withContext(Dispatchers.IO) {
+                        engine.scanSnapshot(
+                            carLabel = carLabel,
+                            durationSec = durationSec,
+                            focusLoad = "Под нагрузкой" in selectedTags,
+                            fuelType = engineFuel,
+                            priorityKeys = emptyList()
+                        ) { extraSec ->
+                            scope.launch(Dispatchers.Main) {
+                                scanStatus = "Медленный адаптер, добавлено ещё $extraSec сек…"
+                            }
+                        }
                     }
+                    snap = scanRes.snapshot
+                    completeness = scanRes.completenessPct
                 }
                 lastRawLog = engine.lastLog
-                val snap = result.snapshot
-                if (snap.optString("fuel_type", "").isNotBlank() && !fuelLocked) fuelAutoDetected = snap.optString("fuel_type")
+                val ecuFuel = snap.optString("ecu_detected_fuel", "")
+                if (ecuFuel.isNotBlank() && !fuelLocked) fuelAutoDetected = ecuFuel
                 val maxRpm = extractMaxRpmFromSnapshot(snap)
                 if (!noStartMode && maxRpm != null && maxRpm < 50.0) {
                     if (engineFuel == "Гибрид") {
@@ -886,11 +1075,13 @@ private fun RemDocApp(
                 val prevChunks = savedDraftJson?.optInt("composite_chunks", 0) ?: 0
                 val merged = if (prevChunks in 1 until MAX_COMPOSITE_CHUNKS) {
                     mergeCompositeSnapshots(savedDraftJson, snap, pendingCaptureNote.ifBlank { "Дозапись части ${prevChunks + 1}" })
-                } else snap.apply { put("composite_chunks", 1) }
+                } else {
+                    snap.apply { put("composite_chunks", 1) }
+                }
                 persistDraft(merged)
                 persistActiveSession()
                 triggerDoubleVibration(context)
-                scanStatus = "Запись завершена (полнота: ${result.completenessPct}%). Проверьте черновик."
+                scanStatus = "Запись завершена (полнота: $completeness%). Проверьте черновик."
                 scrollToDraftTrigger += 1
             } catch (_: CancellationException) {
                 scanStatus = "Запись прервана пользователем."
@@ -899,42 +1090,65 @@ private fun RemDocApp(
                 errorBanner = friendlyObdError(e)
                 if (btEnabled) reportObdIncidentBg("primary_scan", e, engine.lastLog)
             } finally {
-                activeEngine = null; activeWorkJob = null; busyScan = false
+                activeEngine = null
+                activeWorkJob = null
+                busyScan = false
             }
         }
     }
 
-    fun startNextStepScan(nextStepObj: JSONObject?) {
+    fun startNextStepScan(ns: NextStepSpec, questions: List<String>, note: String) {
         if (anyBusy) return
         val dev = ensureBtReady() ?: return
-        stopLiveStream(); keyboard?.hide(); focusManager.clearFocus()
-        errorBanner = ""; softBanner = ""
-        val (dur, pids, mode) = extractNextStepSpec(nextStepObj)
+        stopLiveStream()
+        keyboard?.hide()
+        focusManager.clearFocus()
+        errorBanner = ""
+        softBanner = ""
+        if (note.isNotBlank()) {
+            val formatted = if (questions.isNotEmpty()) {
+                "Вопросы: ${questions.joinToString("; ")}\nКомментарий владельца: $note"
+            } else {
+                note
+            }
+            pendingCaptureNote = formatted
+        }
+        val dur = ns.durationSec.coerceIn(5, 60)
+        val pids = ns.pids
+        val mode = inferStepMode(ns)
         val carLabel = buildCarLabel(carInfo, carYear)
         val engineFuel = effectiveFuelForEngine
-        val stepNote = "Доп. замер ($dur сек)"
+        val stepNote = note.ifBlank { "Доп. замер ($dur сек)" }
         busyScan = true
         scanStatus = "Подготовка к доп. замеру ($dur сек)…"
         activeWorkJob = scope.launch {
             val engine = Elm327Engine(dev)
             activeEngine = engine
             try {
-                val result = withContext(Dispatchers.IO) {
-                    when {
-                        mode.contains("crank") -> engine.scanCranking(dur, engineFuel)
-                        mode.contains("ign") -> engine.scanIgnitionOnly(carLabel, engineFuel)
-                        pids.isNotEmpty() -> engine.scanSelectedPids(carLabel, pids, dur, engineFuel, pids) { n ->
-                            scope.launch(Dispatchers.Main) { scanStatus = n }
-                        }
-                        else -> engine.scanSnapshot(carLabel, dur, mode.contains("load"), engineFuel, emptyList()) { n ->
-                            scope.launch(Dispatchers.Main) { scanStatus = n }
+                val snap: JSONObject = withContext(Dispatchers.IO) {
+                    when (mode) {
+                        "crank" -> engine.scanCranking(dur, engineFuel)
+                        "ignition" -> engine.scanIgnitionOnly(carLabel, engineFuel)
+                        else -> if (pids.isNotEmpty()) {
+                            engine.scanSelectedPids(carLabel, pids, dur, engineFuel, pids) { extraSec ->
+                                scope.launch(Dispatchers.Main) {
+                                    scanStatus = "Медленный обмен, добавлено ещё $extraSec сек…"
+                                }
+                            }.snapshot
+                        } else {
+                            engine.scanSnapshot(carLabel, dur, mode == "load", engineFuel, emptyList()) { extraSec ->
+                                scope.launch(Dispatchers.Main) {
+                                    scanStatus = "Медленный обмен, добавлено ещё $extraSec сек…"
+                                }
+                            }.snapshot
                         }
                     }
                 }
                 lastRawLog = engine.lastLog
-                val snap = result.snapshot
                 appendDtcsToSnapshot(snap, dtcStored, dtcPending, erasedArchive, includeErased)
-                persistDraft(mergeCompositeSnapshots(savedDraftJson, snap, pendingCaptureNote.ifBlank { stepNote }))
+                extractVinFromSnapshot(snap).takeIf { it.isNotBlank() }?.let { sessionVin = it }
+                persistDraft(mergeCompositeSnapshots(savedDraftJson, snap, stepNote))
+                persistActiveSession()
                 triggerDoubleVibration(context)
                 scanStatus = "Дополнительный замер записан. Можно отправить на разбор."
                 scrollToDraftTrigger += 1
@@ -945,23 +1159,30 @@ private fun RemDocApp(
                 errorBanner = friendlyObdError(e)
                 if (btEnabled) reportObdIncidentBg("next_step_scan", e, engine.lastLog)
             } finally {
-                activeEngine = null; activeWorkJob = null; busyScan = false
+                activeEngine = null
+                activeWorkJob = null
+                busyScan = false
             }
         }
     }
 
-    fun recordDemoSnapshot(durationSec: Int = 20) {
+    fun recordDemoSnapshot(durationSec: Int = 20, note: String = "") {
         if (anyBusy) return
         errorBanner = ""
+        if (note.isNotBlank()) pendingCaptureNote = note
         val demo = buildDemoSnapshot(buildCarLabel(carInfo, carYear).ifBlank { "Демо-автомобиль 2.0" }, durationSec)
-        demo.put("composite_chunks", 1)
-        persistDraft(demo)
+        val merged = mergeCompositeSnapshots(savedDraftJson, demo, note.ifBlank { "Демонстрационный замер" })
+        persistDraft(merged)
         scanStatus = "Сформирован демонстрационный черновик."
         scrollToDraftTrigger += 1
     }
 
     fun toggleLiveStream() {
-        if (liveStreaming) { stopLiveStream(); liveStatus = "Поток остановлен."; return }
+        if (liveStreaming) {
+            stopLiveStream()
+            liveStatus = "Поток остановлен."
+            return
+        }
         val dev = ensureBtReady() ?: run { liveStatus = errorBanner.ifBlank { "Выберите адаптер." }; return }
         if (busyScan) return
         liveStreaming = true
@@ -974,7 +1195,9 @@ private fun RemDocApp(
                     engine.streamLiveTable(effectiveFuelForEngine) { table: LiveTableResult ->
                         scope.launch(Dispatchers.Main) {
                             liveRows = table.rows
-                            if (!table.detectedFuel.isNullOrBlank() && !fuelLocked) fuelAutoDetected = table.detectedFuel
+                            if (!table.detectedFuel.isNullOrBlank() && !fuelLocked) {
+                                fuelAutoDetected = table.detectedFuel
+                            }
                             liveStatus = "Обновление в реальном времени (${table.rows.size} парам.)"
                         }
                     }
@@ -986,7 +1209,9 @@ private fun RemDocApp(
                 liveStatus = friendlyObdError(e)
                 if (btEnabled) reportObdIncidentBg("live_stream", e, engine.lastLog)
             } finally {
-                activeEngine = null; activeLiveJob = null; liveStreaming = false
+                activeEngine = null
+                activeLiveJob = null
+                liveStreaming = false
             }
         }
     }
@@ -994,58 +1219,106 @@ private fun RemDocApp(
     fun readDtcsAction() {
         if (anyBusy) return
         val dev = ensureBtReady() ?: run { dtcStatus = errorBanner.ifBlank { "Выберите адаптер." }; return }
-        stopLiveStream(); busyScan = true; dtcStatus = "Читаю коды ошибок из ЭБУ…"
+        stopLiveStream()
+        busyScan = true
+        dtcStatus = "Читаю коды ошибок из ЭБУ…"
         activeWorkJob = scope.launch {
-            val engine = Elm327Engine(dev); activeEngine = engine
+            val engine = Elm327Engine(dev)
+            activeEngine = engine
             try {
                 val (st, pd) = withContext(Dispatchers.IO) { engine.readDtcLists() }
-                lastRawLog = engine.lastLog; dtcStored = st; dtcPending = pd
-                dtcStatus = if (st.isEmpty() && pd.isEmpty()) "Активных и ожидающих ошибок не обнаружено."
-                else "Найдено: активных — ${st.size}, ожидающих — ${pd.size}."
+                lastRawLog = engine.lastLog
+                dtcStored = st
+                dtcPending = pd
+                dtcStatus = if (st.isEmpty() && pd.isEmpty()) {
+                    "Активных и ожидающих ошибок не обнаружено."
+                } else {
+                    "Найдено: активных — ${st.size}, ожидающих — ${pd.size}."
+                }
             } catch (_: CancellationException) {
                 dtcStatus = "Чтение отменено."
             } catch (e: Throwable) {
-                lastRawLog = engine.lastLog; dtcStatus = friendlyObdError(e)
+                lastRawLog = engine.lastLog
+                dtcStatus = friendlyObdError(e)
                 if (btEnabled) reportObdIncidentBg("read_dtc", e, engine.lastLog)
-            } finally { activeEngine = null; activeWorkJob = null; busyScan = false }
+            } finally {
+                activeEngine = null
+                activeWorkJob = null
+                busyScan = false
+            }
         }
     }
 
     fun clearDtcsConfirmed() {
         if (anyBusy) return
         val dev = ensureBtReady() ?: return
-        stopLiveStream(); busyScan = true; dtcStatus = "Сбрасываю коды ошибок…"
+        stopLiveStream()
+        busyScan = true
+        dtcStatus = "Сбрасываю коды ошибок…"
         activeWorkJob = scope.launch {
-            val engine = Elm327Engine(dev); activeEngine = engine
+            val engine = Elm327Engine(dev)
+            activeEngine = engine
             try {
                 val arch = (dtcStored + dtcPending + erasedArchive).distinct()
                 withContext(Dispatchers.IO) { engine.clearDtcs() }
-                lastRawLog = engine.lastLog; erasedArchive = arch
+                lastRawLog = engine.lastLog
+                erasedArchive = arch
                 saveStringList(prefs, KEY_ERASED_DTCS, arch)
-                dtcStored = emptyList(); dtcPending = emptyList()
+                dtcStored = emptyList()
+                dtcPending = emptyList()
                 dtcStatus = "Коды сброшены. Прежние коды сохранены в локальный архив."
             } catch (_: CancellationException) {
                 dtcStatus = "Сброс отменён."
             } catch (e: Throwable) {
-                lastRawLog = engine.lastLog; dtcStatus = friendlyObdError(e)
+                lastRawLog = engine.lastLog
+                dtcStatus = friendlyObdError(e)
                 if (btEnabled) reportObdIncidentBg("clear_dtc", e, engine.lastLog)
-            } finally { activeEngine = null; activeWorkJob = null; busyScan = false }
+            } finally {
+                activeEngine = null
+                activeWorkJob = null
+                busyScan = false
+            }
         }
     }
 
     fun resetSessionConfirmed() {
         cancelActiveWork()
-        sessionId = UUID.randomUUID().toString(); sessionVin = ""; steps = emptyList()
-        historyJson = JSONArray(); lastSnapJson = null; persistDraft(null)
-        pendingCaptureNote = ""; carInfo = ""; carYear = ""; fuelType = "Авто"
-        fuelLocked = false; fuelAutoDetected = null; symptom = ""; selectedTags = emptySet()
-        noStartMode = false; dtcStored = emptyList(); dtcPending = emptyList(); includeErased = false
-        step1Expanded = true; errorBanner = ""; softBanner = ""; scanStatus = ""; analyzeStatus = ""
+        sessionId = UUID.randomUUID().toString()
+        sessionVin = ""
+        steps = emptyList()
+        historyJson = JSONArray()
+        lastSnapJson = null
+        persistDraft(null)
+        pendingCaptureNote = ""
+        carInfo = ""
+        carYear = ""
+        fuelType = "Авто"
+        fuelLocked = false
+        fuelAutoDetected = null
+        symptom = ""
+        selectedTags = emptySet()
+        noStartMode = false
+        dtcStored = emptyList()
+        dtcPending = emptyList()
+        includeErased = false
+        step1Expanded = true
+        errorBanner = ""
+        softBanner = ""
+        scanStatus = ""
+        analyzeStatus = ""
         clearActiveJobPrefs()
-        prefs.edit().remove(KEY_CAR_INFO).remove(KEY_CAR_YEAR).remove(KEY_FUEL_TYPE)
-            .remove(KEY_SYMPTOM).remove(KEY_SAVED_DRAFT_JSON).remove(KEY_ACTIVE_STEPS_JSON)
-            .remove(KEY_ACTIVE_HISTORY_JSON).remove(KEY_ACTIVE_LAST_SNAP_JSON).remove(KEY_SESSION_VIN)
-            .putString(KEY_ACTIVE_SESSION_ID, sessionId).apply()
+        prefs.edit()
+            .remove(KEY_CAR_INFO)
+            .remove(KEY_CAR_YEAR)
+            .remove(KEY_FUEL_TYPE)
+            .remove(KEY_SYMPTOM)
+            .remove(KEY_SAVED_DRAFT_JSON)
+            .remove(KEY_ACTIVE_STEPS_JSON)
+            .remove(KEY_ACTIVE_HISTORY_JSON)
+            .remove(KEY_ACTIVE_LAST_SNAP_JSON)
+            .remove(KEY_SESSION_VIN)
+            .putString(KEY_ACTIVE_SESSION_ID, sessionId)
+            .apply()
         Toast.makeText(context, "Начата новая сессия.", Toast.LENGTH_SHORT).show()
     }
 
@@ -1055,9 +1328,15 @@ private fun RemDocApp(
     }
 
     fun openAdapterPicker() {
-        if (!hasBtConnectPermission(context)) { btPermLauncher.launch(requiredBtPermissions()); return }
+        if (!hasBtConnectPermission(context)) {
+            btPermLauncher.launch(requiredBtPermissions())
+            return
+        }
         refreshBluetoothState()
-        if (!btEnabled) { openBluetoothSettings(context); return }
+        if (!btEnabled) {
+            openBluetoothSettings(context)
+            return
+        }
         showDevicePicker = true
     }
 
@@ -1067,8 +1346,12 @@ private fun RemDocApp(
                 runCatching {
                     val o = JSONObject(raw)
                     AiClient.reportAutoIncident(
-                        appDeviceId, buildCarLabel(carInfo, carYear), safeDeviceName(context, selectedDevice),
-                        o.optString("stage", "app_crash"), o.optString("error", "Crash"), o.optString("log", "")
+                        appDeviceId,
+                        buildCarLabel(carInfo, carYear),
+                        safeDeviceName(context, selectedDevice),
+                        o.optString("stage", "app_crash"),
+                        o.optString("error", "Crash"),
+                        o.optString("log", "")
                     )
                     prefs.edit().remove(KEY_PENDING_CRASH_JSON).apply()
                 }
@@ -1095,13 +1378,19 @@ private fun RemDocApp(
     }
 
     LaunchedEffect(currentTab, subScreen) {
-        if ((currentTab != MainTab.LIVE || subScreen != SubScreen.NONE) && liveStreaming) stopLiveStream()
+        if ((currentTab != MainTab.LIVE || subScreen != SubScreen.NONE) && liveStreaming) {
+            stopLiveStream()
+        }
     }
     LaunchedEffect(scrollToDraftTrigger) {
-        if (scrollToDraftTrigger > 0 && draftCardY > 0f) diagScrollState.animateScrollTo(draftCardY.toInt().coerceAtLeast(0))
+        if (scrollToDraftTrigger > 0 && draftCardY > 0f) {
+            diagScrollState.animateScrollTo(draftCardY.toInt().coerceAtLeast(0))
+        }
     }
     LaunchedEffect(scrollToStepTrigger) {
-        if (scrollToStepTrigger > 0 && latestStepY > 0f) diagScrollState.animateScrollTo(latestStepY.toInt().coerceAtLeast(0))
+        if (scrollToStepTrigger > 0 && latestStepY > 0f) {
+            diagScrollState.animateScrollTo(latestStepY.toInt().coerceAtLeast(0))
+        }
     }
 
     BackHandler(enabled = subScreen != SubScreen.NONE || currentTab != MainTab.DIAG) {
@@ -1119,8 +1408,7 @@ private fun RemDocApp(
             selectedDevice == null -> "Подключи адаптер ›"
             else -> safeDeviceName(context, selectedDevice)
         }
-    }
-    Scaffold(
+    }Scaffold(
         modifier = Modifier.fillMaxSize().background(RemDocColors.Background),
         containerColor = RemDocColors.Background,
         topBar = {
@@ -1258,7 +1546,13 @@ private fun RemDocApp(
                         selected = selected,
                         alwaysShowLabel = true,
                         onClick = { subScreen = SubScreen.NONE; currentTab = tab },
-                        icon = { Icon(painter = painterResource(tab.iconRes), contentDescription = tab.title, modifier = Modifier.size(22.dp)) },
+                        icon = {
+                            Icon(
+                                painter = painterResource(tab.iconRes),
+                                contentDescription = tab.title,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        },
                         label = { Text(tab.title, fontSize = 11.sp, maxLines = 1, softWrap = false) },
                         colors = NavigationBarItemDefaults.colors(
                             selectedIconColor = RemDocColors.Primary,
@@ -1278,22 +1572,37 @@ private fun RemDocApp(
                     deviceId = appDeviceId,
                     wallet = walletState,
                     savedSessionIds = historyRecords.map { it.sessionId }.toSet(),
-                    onOpenSavedSession = { sid -> openedHistorySessionId = sid; subScreen = SubScreen.HISTORY },
-                    onWalletUpdated = { updated -> walletState = updated; persistWalletCache(updated) },
+                    onOpenSavedSession = { sid ->
+                        openedHistorySessionId = sid
+                        subScreen = SubScreen.HISTORY
+                    },
+                    onWalletUpdated = { updated ->
+                        walletState = updated
+                        persistWalletCache(updated)
+                    },
                     onBack = { subScreen = SubScreen.NONE }
                 )
-                SubScreen.HISTORY -> HistoryTab(
-                    records = historyRecords,
-                    openedSessionId = openedHistorySessionId,
-                    onSelectSession = { sid -> openedHistorySessionId = sid },
-                    onDeleteSession = { sid ->
-                        val updated = historyRecords.filterNot { it.sessionId == sid }
-                        historyRecords = updated
-                        if (openedHistorySessionId == sid) openedHistorySessionId = null
-                        prefs.edit().putString(KEY_DIAG_HISTORY_JSON, DiagHistoryStore.serialize(updated)).apply()
-                        Toast.makeText(context, "Разбор удалён с устройства.", Toast.LENGTH_SHORT).show()
-                    }
-                )
+
+                SubScreen.HISTORY -> Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                ) {
+                    HistoryTab(
+                        records = historyRecords,
+                        openedSessionId = openedHistorySessionId,
+                        onSelectSession = { sid -> openedHistorySessionId = sid },
+                        onDeleteSession = { sid ->
+                            val updated = historyRecords.filterNot { it.sessionId == sid }
+                            historyRecords = updated
+                            if (openedHistorySessionId == sid) openedHistorySessionId = null
+                            prefs.edit().putString(KEY_DIAG_HISTORY_JSON, DiagHistoryStore.serialize(updated)).apply()
+                            Toast.makeText(context, "Разбор удалён с устройства.", Toast.LENGTH_SHORT).show()
+                        }
+                    )
+                }
+
                 SubScreen.NONE -> when (currentTab) {
                     MainTab.DIAG -> Column(
                         modifier = Modifier
@@ -1304,11 +1613,16 @@ private fun RemDocApp(
                     ) {
                         Card(
                             colors = remDocCardColors(),
-                            shape = RoundedCornerShape(CardRadius),
+                            shape = CardRadius,
                             border = BorderStroke(1.dp, RemDocColors.Border)
                         ) {
                             Column(modifier = Modifier.padding(14.dp)) {
-                                Text("Глубокая диагностика двигателя в разных режимах", color = RemDocColors.Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "Глубокая диагностика двигателя в разных режимах",
+                                    color = RemDocColors.Ink,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Text("• Сопоставляет датчики, поведение авто и историю ремонтов", color = RemDocColors.Muted, fontSize = 13.sp)
                                 Text("• Назначает доп. замеры под нагрузкой и на нужных оборотах", color = RemDocColors.Muted, fontSize = 13.sp)
@@ -1319,7 +1633,10 @@ private fun RemDocApp(
                                     color = RemDocColors.Primary,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Medium,
-                                    modifier = Modifier.heightIn(min = 44.dp).clickable { showWelcome = true }.padding(vertical = 10.dp)
+                                    modifier = Modifier
+                                        .heightIn(min = 44.dp)
+                                        .clickable { showWelcome = true }
+                                        .padding(vertical = 10.dp)
                                 )
                             }
                         }
@@ -1327,39 +1644,70 @@ private fun RemDocApp(
                         if (errorBanner.isNotBlank()) {
                             Surface(
                                 color = RemDocColors.DangerBg,
-                                shape = RoundedCornerShape(12.dp),
+                                shape = FieldRadius,
                                 border = BorderStroke(1.dp, RemDocColors.Danger.copy(alpha = 0.35f))
                             ) {
-                                Text(errorBanner, color = RemDocColors.Danger, fontSize = 13.sp, modifier = Modifier.fillMaxWidth().padding(12.dp))
+                                Text(
+                                    errorBanner,
+                                    color = RemDocColors.Danger,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.fillMaxWidth().padding(12.dp)
+                                )
                             }
                         }
                         if (softBanner.isNotBlank()) {
                             Surface(
                                 color = RemDocColors.TintBlue,
-                                shape = RoundedCornerShape(12.dp),
+                                shape = FieldRadius,
                                 border = BorderStroke(1.dp, RemDocColors.SoftBlue)
                             ) {
-                                Text(softBanner, color = RemDocColors.DeepBlue, fontSize = 13.sp, modifier = Modifier.fillMaxWidth().padding(12.dp))
+                                Text(
+                                    softBanner,
+                                    color = RemDocColors.DeepBlue,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.fillMaxWidth().padding(12.dp)
+                                )
                             }
                         }
 
                         Card(
                             colors = remDocCardColors(),
-                            shape = RoundedCornerShape(CardRadius),
+                            shape = CardRadius,
                             border = BorderStroke(1.dp, RemDocColors.Border)
                         ) {
                             Column(modifier = Modifier.padding(14.dp)) {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable { step1Expanded = !step1Expanded },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 44.dp)
+                                        .clickable { step1Expanded = !step1Expanded },
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text("ШАГ 1 • Данные авто и запись", color = RemDocColors.Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                                    Text(if (step1Expanded) "Свернуть" else "Открыть", color = RemDocColors.Primary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                    Text(
+                                        "ШАГ 1 • Данные авто и запись",
+                                        color = RemDocColors.Ink,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        if (step1Expanded) "Свернуть" else "Открыть",
+                                        color = RemDocColors.Primary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
                                 }
 
                                 AnimatedVisibility(visible = step1Expanded) {
-                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 6.dp)) {
-                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                        modifier = Modifier.padding(top = 6.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.Top
+                                        ) {
                                             OutlinedTextField(
                                                 value = carInfo,
                                                 onValueChange = { v ->
@@ -1371,7 +1719,7 @@ private fun RemDocApp(
                                                 placeholder = { Text("Например: Skoda Octavia 1.4 TSI") },
                                                 maxLines = 2,
                                                 colors = remDocFieldColors(),
-                                                shape = RoundedCornerShape(FieldRadius),
+                                                shape = FieldRadius,
                                                 modifier = Modifier.weight(1f)
                                             )
                                             OutlinedTextField(
@@ -1386,19 +1734,26 @@ private fun RemDocApp(
                                                 singleLine = true,
                                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                                 colors = remDocFieldColors(),
-                                                shape = RoundedCornerShape(FieldRadius),
+                                                shape = FieldRadius,
                                                 modifier = Modifier.width(92.dp)
                                             )
                                         }
 
                                         Column {
                                             Text(
-                                                text = if (!fuelLocked && fuelAutoDetected != null) "Топливо (определено: $fuelAutoDetected)" else "Тип топлива",
+                                                text = if (!fuelLocked && fuelAutoDetected != null) {
+                                                    "Топливо (определено: $fuelAutoDetected)"
+                                                } else {
+                                                    "Тип топлива"
+                                                },
                                                 color = RemDocColors.Muted,
                                                 fontSize = 12.sp
                                             )
                                             Spacer(modifier = Modifier.height(4.dp))
-                                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
                                                 FUEL_OPTIONS.forEach { option ->
                                                     FilterChip(
                                                         selected = fuelType == option,
@@ -1410,7 +1765,10 @@ private fun RemDocApp(
                                             }
                                         }
 
-                                        Row(modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text("Автомобиль не заводится", color = RemDocColors.Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                                                 Text("Замер прокрутки стартером и напряжения", color = RemDocColors.Muted, fontSize = 12.sp)
@@ -1434,16 +1792,23 @@ private fun RemDocApp(
                                             if (voiceController.isListening && voiceController.partialText.isNotBlank()) {
                                                 Text("Слышу: ${voiceController.partialText}", color = RemDocColors.Primary, fontSize = 12.sp)
                                             } else if (voiceController.hintText.isNotBlank()) {
-                                                Text(voiceController.hintText, color = if (voiceController.isError) RemDocColors.Danger else RemDocColors.Muted, fontSize = 12.sp)
+                                                Text(
+                                                    voiceController.hintText,
+                                                    color = if (voiceController.isError) RemDocColors.Danger else RemDocColors.Muted,
+                                                    fontSize = 12.sp
+                                                )
                                             }
                                             OutlinedTextField(
                                                 value = symptom,
-                                                onValueChange = { symptom = it; prefs.edit().putString(KEY_SYMPTOM, it).apply() },
+                                                onValueChange = {
+                                                    symptom = it
+                                                    prefs.edit().putString(KEY_SYMPTOM, it).apply()
+                                                },
                                                 placeholder = { Text("Что происходит, когда началось и что уже проверяли или меняли") },
                                                 minLines = 3,
                                                 maxLines = 6,
                                                 colors = remDocFieldColors(),
-                                                shape = RoundedCornerShape(FieldRadius),
+                                                shape = FieldRadius,
                                                 modifier = Modifier.fillMaxWidth()
                                             )
                                         }
@@ -1451,12 +1816,17 @@ private fun RemDocApp(
                                         Column {
                                             Text("Когда проявляется (по желанию)", color = RemDocColors.Muted, fontSize = 12.sp)
                                             Spacer(modifier = Modifier.height(4.dp))
-                                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
                                                 CONDITION_TAGS.forEach { tag ->
                                                     val picked = tag in selectedTags
                                                     FilterChip(
                                                         selected = picked,
-                                                        onClick = { selectedTags = if (picked) selectedTags - tag else selectedTags + tag },
+                                                        onClick = {
+                                                            selectedTags = if (picked) selectedTags - tag else selectedTags + tag
+                                                        },
                                                         label = { Text(tag, fontSize = 12.sp, maxLines = 1, softWrap = false) },
                                                         colors = remDocChipColors()
                                                     )
@@ -1484,15 +1854,20 @@ private fun RemDocApp(
                                                 onClick = { startPrimaryScan(20) },
                                                 enabled = !anyBusy,
                                                 colors = ButtonDefaults.buttonColors(containerColor = RemDocColors.Primary, contentColor = Color.White),
-                                                shape = RoundedCornerShape(12.dp),
+                                                shape = FieldRadius,
                                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                                             ) {
-                                                Text(if (noStartMode) "Записать запуск" else "Записать датчики", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                                                Text(
+                                                    if (noStartMode) "Записать запуск" else "Записать датчики",
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
                                             }
                                             if (busyScan) {
                                                 OutlinedButton(
                                                     onClick = { cancelActiveWork() },
-                                                    shape = RoundedCornerShape(12.dp),
+                                                    shape = FieldRadius,
                                                     border = BorderStroke(1.dp, RemDocColors.Danger),
                                                     modifier = Modifier.heightIn(min = 48.dp)
                                                 ) {
@@ -1502,7 +1877,7 @@ private fun RemDocApp(
                                                 OutlinedButton(
                                                     onClick = { recordDemoSnapshot(20) },
                                                     enabled = !anyBusy,
-                                                    shape = RoundedCornerShape(12.dp),
+                                                    shape = FieldRadius,
                                                     border = BorderStroke(1.dp, RemDocColors.Border),
                                                     modifier = Modifier.heightIn(min = 48.dp)
                                                 ) {
@@ -1512,8 +1887,17 @@ private fun RemDocApp(
                                         }
 
                                         if (scanStatus.isNotBlank()) {
-                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                if (busyScan) CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = RemDocColors.Primary)
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                if (busyScan) {
+                                                    CircularProgressIndicator(
+                                                        modifier = Modifier.size(16.dp),
+                                                        strokeWidth = 2.dp,
+                                                        color = RemDocColors.Primary
+                                                    )
+                                                }
                                                 Text(scanStatus, color = RemDocColors.Muted, fontSize = 12.sp)
                                             }
                                         }
@@ -1532,31 +1916,36 @@ private fun RemDocApp(
                         if (draft != null) {
                             Card(
                                 colors = remDocCardColors(),
-                                shape = RoundedCornerShape(CardRadius),
+                                shape = CardRadius,
                                 border = BorderStroke(1.dp, RemDocColors.Primary.copy(alpha = 0.5f)),
-                                modifier = Modifier.onGloballyPositioned { draftCardY = it.positionInRoot().y }
+                                modifier = Modifier.onGloballyPositioned { draftCardY = it.positionInParent().y }
                             ) {
                                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text("Черновик замера готов", color = RemDocColors.DeepBlue, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                                     Text(
-                                        text = "Замеров в серии: ${draft.optInt("composite_chunks", 1)} из $MAX_COMPOSITE_CHUNKS • Параметров: ${draft.optJSONObject("metrics")?.length() ?: 0}",
+                                        text = "Замеров в серии: ${draft.optInt("composite_chunks", 1)} из $MAX_COMPOSITE_CHUNKS • Параметров: ${metricsCount(draft)}",
                                         color = RemDocColors.Muted,
                                         fontSize = 12.sp
                                     )
                                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Button(
-                                            onClick = { sendDraftToAi(draft, if (steps.isEmpty()) "Первичный разбор" else "Повторный замер") },
+                                            onClick = {
+                                                sendDraftToAi(
+                                                    draft,
+                                                    if (steps.isEmpty()) "Первичный разбор" else "Повторный замер"
+                                                )
+                                            },
                                             enabled = !anyBusy,
                                             colors = ButtonDefaults.buttonColors(containerColor = RemDocColors.Primary, contentColor = Color.White),
-                                            shape = RoundedCornerShape(12.dp),
+                                            shape = FieldRadius,
                                             modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                                         ) {
                                             Text("Отправить на разбор", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                                         }
                                         OutlinedButton(
-                                            onClick = { persistDraft(null) },
+                                            onClick = { persistDraft(null); pendingCaptureNote = "" },
                                             enabled = !anyBusy,
-                                            shape = RoundedCornerShape(12.dp),
+                                            shape = FieldRadius,
                                             border = BorderStroke(1.dp, RemDocColors.Border),
                                             modifier = Modifier.heightIn(min = 48.dp)
                                         ) {
@@ -1589,76 +1978,109 @@ private fun RemDocApp(
                                     shareDiagReport(context, txt)
                                 },
                                 onLatestStepPositioned = { y -> latestStepY = y },
-                                onRecordNextStep = { startNextStepScan(steps.lastOrNull()?.result?.nextStep) },
-                                onRecordDemoNextStep = {
-                                    val (dur, _, _) = extractNextStepSpec(steps.lastOrNull()?.result?.nextStep)
-                                    recordDemoSnapshot(dur)
+                                onRecordNextStep = { ns, questions, note ->
+                                    startNextStepScan(ns, questions, note)
                                 },
-                                onSendReply = { reply -> sendFollowUpReply(reply) }
+                                onRecordDemoNextStep = { ns, questions, note ->
+                                    val combined = when {
+                                        note.isNotBlank() && questions.isNotEmpty() ->
+                                            "Вопросы: ${questions.joinToString("; ")}\nОтвет владельца: $note"
+                                        note.isNotBlank() -> note
+                                        else -> ""
+                                    }
+                                    recordDemoSnapshot(ns.durationSec.coerceIn(5, 60), combined)
+                                },
+                                onSendReply = { questions, reply ->
+                                    sendFollowUpReply(questions, reply)
+                                }
                             )
                         }
                         Spacer(modifier = Modifier.height(16.dp))
                     }
 
-                    MainTab.LIVE -> LiveParamsTab(
-                        device = selectedDevice,
-                        busy = busyScan,
-                        streaming = liveStreaming,
-                        rows = liveRows,
-                        status = liveStatus,
-                        testerMode = testerMode,
-                        fuelType = fuelType,
-                        fuelAutoDetected = fuelAutoDetected,
-                        fuelLocked = fuelLocked,
-                        onFuelTypeChange = { handleFuelSelection(it) },
-                        onToggleStream = { toggleLiveStream() },
-                        onShowDemo = {
-                            liveRows = listOf(
-                                LivePidRow("010C", "Обороты двигателя", "760", "об/мин"),
-                                LivePidRow("0105", "Температура ОЖ", "88", "°C"),
-                                LivePidRow("0142", "Напряжение сети", "14.1", "В"),
-                                LivePidRow("0104", "Нагрузка двигателя", "19", "%"),
-                                LivePidRow("010B", "Давление во впуске", "0.34", "бар")
-                            )
-                            liveStatus = "Показаны демонстрационные данные."
-                        },
-                        onGoToDiag = { currentTab = MainTab.DIAG }
-                    )
+                    MainTab.LIVE -> Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                    ) {
+                        LiveParamsTab(
+                            device = selectedDevice,
+                            busy = anyBusy,
+                            streaming = liveStreaming,
+                            rows = liveRows,
+                            status = liveStatus,
+                            testerMode = testerMode,
+                            fuelType = if (fuelType == "Авто") fuelAutoDetected.orEmpty() else fuelType,
+                            fuelAutoDetected = !fuelLocked && fuelAutoDetected != null,
+                            fuelLocked = fuelLocked,
+                            onFuelTypeChange = { picked ->
+                                handleFuelSelection(if (picked.isBlank()) "Авто" else picked)
+                            },
+                            onToggleStream = { toggleLiveStream() },
+                            onShowDemo = {
+                                liveRows = listOf(
+                                    LivePidRow("rpm", "Обороты двигателя", "760", "об/мин"),
+                                    LivePidRow("coolant", "Температура ОЖ", "88", "°C"),
+                                    LivePidRow("ctrl_mod_v", "Напряжение модуля ЭБУ", "14.1", "В"),
+                                    LivePidRow("load", "Расчётная нагрузка", "19", "%"),
+                                    LivePidRow("map", "Давление во впуске MAP", "0.34", "бар")
+                                )
+                                liveStatus = "Показаны демонстрационные данные."
+                            },
+                            onGoToDiag = { currentTab = MainTab.DIAG }
+                        )
+                    }
 
-                    MainTab.DTC -> DtcTab(
-                        device = selectedDevice,
-                        busy = busyScan,
-                        testerMode = testerMode,
-                        stored = dtcStored,
-                        pending = dtcPending,
-                        status = dtcStatus,
-                        erasedArchive = erasedArchive,
-                        includeErased = includeErased,
-                        onToggleIncludeErased = { includeErased = it },
-                        onReadDtcs = { readDtcsAction() },
-                        onClearDtcs = { showClearDtcConfirm = true },
-                        onShowDemo = {
-                            dtcStored = listOf("P0171")
-                            dtcPending = listOf("P0300")
-                            dtcStatus = "Показаны демонстрационные коды ошибок."
-                        },
-                        onGoToDiag = { currentTab = MainTab.DIAG }
-                    )
+                    MainTab.DTC -> Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                    ) {
+                        DtcTab(
+                            device = selectedDevice,
+                            busy = anyBusy,
+                            testerMode = testerMode,
+                            stored = dtcStored,
+                            pending = dtcPending,
+                            status = dtcStatus,
+                            erasedArchive = erasedArchive,
+                            includeErased = includeErased,
+                            onToggleIncludeErased = { includeErased = it },
+                            onReadDtcs = { readDtcsAction() },
+                            onClearDtcs = { clearDtcsConfirmed() },
+                            onShowDemo = {
+                                dtcStored = listOf("P0171")
+                                dtcPending = listOf("P0300")
+                                dtcStatus = "Показаны демонстрационные коды ошибок."
+                            },
+                            onGoToDiag = { currentTab = MainTab.DIAG }
+                        )
+                    }
 
-                    MainTab.MORE -> MoreTab(
-                        deviceId = appDeviceId,
-                        lastRawLog = lastRawLog,
-                        walletBalance = walletState.balance,
-                        isVip = walletState.isVip,
-                        historyCount = historyRecords.size,
-                        testerMode = testerMode,
-                        onToggleTesterMode = { enabled ->
-                            testerMode = enabled
-                            prefs.edit().putBoolean(KEY_TESTER_MODE, enabled).apply()
-                        },
-                        onOpenWallet = { subScreen = SubScreen.WALLET; refreshWalletBg() },
-                        onOpenHistory = { openedHistorySessionId = null; subScreen = SubScreen.HISTORY }
-                    )
+                    MainTab.MORE -> Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                    ) {
+                        MoreTab(
+                            deviceId = appDeviceId,
+                            lastRawLog = lastRawLog,
+                            walletBalance = walletState.balance,
+                            isVip = walletState.isVip,
+                            historyCount = historyRecords.size,
+                            testerMode = testerMode,
+                            onToggleTesterMode = {
+                                val next = !testerMode
+                                testerMode = next
+                                prefs.edit().putBoolean(KEY_TESTER_MODE, next).apply()
+                            },
+                            onOpenWallet = { subScreen = SubScreen.WALLET; refreshWalletBg() },
+                            onOpenHistory = { openedHistorySessionId = null; subScreen = SubScreen.HISTORY }
+                        )
+                    }
                 }
             }
         }
@@ -1667,7 +2089,10 @@ private fun RemDocApp(
     if (showWelcome) {
         WelcomeDialog(
             dontShowAgain = hideWelcome,
-            onDontShowChange = { c -> hideWelcome = c; prefs.edit().putBoolean(KEY_HIDE_WELCOME, c).apply() },
+            onDontShowChange = { c ->
+                hideWelcome = c
+                prefs.edit().putBoolean(KEY_HIDE_WELCOME, c).apply()
+            },
             onStart = { showWelcome = false },
             onDismiss = { showWelcome = false }
         )
@@ -1695,12 +2120,27 @@ private fun RemDocApp(
                                 color = if (picked) RemDocColors.TintBlue else RemDocColors.InputFill,
                                 shape = RoundedCornerShape(10.dp),
                                 border = BorderStroke(1.dp, if (picked) RemDocColors.Primary else RemDocColors.Border),
-                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable {
-                                    selectedDevice = device
-                                    prefs.edit().putString(KEY_LAST_BT_ADDR, device.address).apply()
-                                    showDevicePicker = false
-                                    errorBanner = ""
-                                }
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        selectedDevice = device
+                                        prefs.edit().putString(KEY_LAST_BT_ADDR, device.address).apply()
+                                        showDevicePicker = false
+                                        errorBanner = ""
+                                        scope.launch(Dispatchers.IO) {
+                                            val pingOk = runCatching { Elm327Engine(device).pingAdapter() }.getOrDefault(false)
+                                            withContext(Dispatchers.Main) {
+                                                if (!pingOk) {
+                                                    Toast.makeText(
+                                                        context,
+                                                        "Адаптер выбран, но пока не отвечает. Проверьте, вставлен ли он в разъём.",
+                                                        Toast.LENGTH_SHORT
+                                                    ).show()
+                                                }
+                                            }
+                                        }
+                                    }
                             ) {
                                 Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
                                     Text(safeDeviceName(context, device), color = RemDocColors.Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
@@ -1723,8 +2163,16 @@ private fun RemDocApp(
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { openBluetoothSettings(context) }) { Text("Настройки BT", color = RemDocColors.Primary) } },
-            dismissButton = { TextButton(onClick = { showDevicePicker = false }) { Text("Закрыть", color = RemDocColors.Muted) } }
+            confirmButton = {
+                TextButton(onClick = { openBluetoothSettings(context) }) {
+                    Text("Настройки BT", color = RemDocColors.Primary)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDevicePicker = false }) {
+                    Text("Закрыть", color = RemDocColors.Muted)
+                }
+            }
         )
     }
 
@@ -1733,28 +2181,26 @@ private fun RemDocApp(
             onDismissRequest = { showResetConfirm = false },
             containerColor = RemDocColors.Card,
             title = { Text("Начать новую диагностику?", color = RemDocColors.Ink) },
-            text = { Text("Текущий черновик, выбранный тип топлива и поля формы будут очищены. Завершённые разборы останутся в разделе «История».", color = RemDocColors.Muted, fontSize = 13.sp) },
+            text = {
+                Text(
+                    "Текущий черновик, выбранный тип топлива и поля формы будут очищены. Завершённые разборы останутся в разделе «История».",
+                    color = RemDocColors.Muted,
+                    fontSize = 13.sp
+                )
+            },
             confirmButton = {
-                Button(onClick = { showResetConfirm = false; resetSessionConfirmed() }, colors = ButtonDefaults.buttonColors(containerColor = RemDocColors.Danger)) {
+                Button(
+                    onClick = { showResetConfirm = false; resetSessionConfirmed() },
+                    colors = ButtonDefaults.buttonColors(containerColor = RemDocColors.Danger)
+                ) {
                     Text("Начать заново", color = Color.White)
                 }
             },
-            dismissButton = { TextButton(onClick = { showResetConfirm = false }) { Text("Отмена", color = RemDocColors.Muted) } }
-        )
-    }
-
-    if (showClearDtcConfirm) {
-        AlertDialog(
-            onDismissRequest = { showClearDtcConfirm = false },
-            containerColor = RemDocColors.Card,
-            title = { Text("Сбросить коды ошибок?", color = RemDocColors.Ink) },
-            text = { Text("Ошибки будут удалены из памяти ЭБУ, а текущие коды сохранятся в локальном архиве на телефоне.", color = RemDocColors.Muted, fontSize = 13.sp) },
-            confirmButton = {
-                Button(onClick = { showClearDtcConfirm = false; clearDtcsConfirmed() }, colors = ButtonDefaults.buttonColors(containerColor = RemDocColors.Danger)) {
-                    Text("Сбросить", color = Color.White)
+            dismissButton = {
+                TextButton(onClick = { showResetConfirm = false }) {
+                    Text("Отмена", color = RemDocColors.Muted)
                 }
-            },
-            dismissButton = { TextButton(onClick = { showClearDtcConfirm = false }) { Text("Отмена", color = RemDocColors.Muted) } }
+            }
         )
     }
 }
