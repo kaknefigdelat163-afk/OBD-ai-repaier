@@ -13,7 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -145,7 +145,7 @@ private fun StepCardBlock(
     Column(
         verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.onGloballyPositioned { coords ->
-            onPositioned?.invoke(coords.positionInParent().y)
+            onPositioned?.invoke(coords.positionInRoot().y)
         }
     ) {
         StepBadgeRow("ШАГ ${step.number}", step.label, expanded = stepExpanded) {
