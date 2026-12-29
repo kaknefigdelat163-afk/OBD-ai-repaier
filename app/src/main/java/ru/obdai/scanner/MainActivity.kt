@@ -16,8 +16,10 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,7 +49,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
@@ -73,9 +74,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
@@ -152,6 +155,7 @@ private fun RemDocApp(
     appDeviceId: String
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -164,6 +168,7 @@ private fun RemDocApp(
     var onboardingStep by remember {
         mutableIntStateOf(if (prefs.getBoolean(KEY_ONBOARDING_DONE, false)) 0 else 1)
     }
+    var navBarHeightDp by remember { mutableStateOf(80.dp) }
     var showConnectHelp by remember { mutableStateOf(false) }
     var showDevicePicker by remember { mutableStateOf(false) }
     var showAllBtDevices by remember { mutableStateOf(false) }
@@ -186,11 +191,12 @@ private fun RemDocApp(
     var lastRawLog by remember { mutableStateOf("") }
 
     var carInfo by remember { mutableStateOf(prefs.getString(KEY_CAR_INFO, "") ?: "") }
+    var carEngine by remember { mutableStateOf(prefs.getString(KEY_CAR_ENGINE, "") ?: "") }
     var carYear by remember { mutableStateOf(prefs.getString(KEY_CAR_YEAR, "") ?: "") }
     val savedFuel = remember { normalizeSavedFuel(prefs.getString(KEY_FUEL_TYPE, "Авто")) }
     var fuelType by remember { mutableStateOf(savedFuel) }
     var fuelLocked by remember { mutableStateOf(savedFuel != "Авто") }
-    var fuelAutoDetected by remember { mutableStateOf(detectFuelFromCarText(carInfo)) }
+    var fuelAutoDetected by remember { mutableStateOf(detectFuelFromCarText("$carInfo $carEngine")) }
     var fuelExpanded by remember { mutableStateOf(savedFuel == "Газ / ГБО" || savedFuel == "Гибрид") }
     var symptom by remember { mutableStateOf(prefs.getString(KEY_SYMPTOM, "") ?: "") }
     var selectedTags by remember { mutableStateOf(setOf<String>()) }
@@ -369,7 +375,7 @@ private fun RemDocApp(
 
     fun reportObdIncidentBg(stage: String, err: Throwable, log: String) {
         if (isCancellationError(err)) return
-        val carLabel = buildCarLabel(carInfo, carYear)
+        val carLabel = buildCarLabel(carInfo, carYear, carEngine)
         val adapterName = safeDeviceName(context, selectedDevice)
         val msg = err.message ?: err.javaClass.simpleName
         scope.launch(Dispatchers.IO) {
@@ -415,7 +421,7 @@ private fun RemDocApp(
         if (jobId.isEmpty() || busyAnalyze) return
         val label = prefs.getString(KEY_ACTIVE_JOB_LABEL, "Ответ диагноста") ?: "Ответ диагноста"
         val sid = prefs.getString(KEY_ACTIVE_JOB_SID, sessionId) ?: sessionId
-        val car = prefs.getString(KEY_ACTIVE_JOB_CAR, buildCarLabel(carInfo, carYear)) ?: ""
+        val car = prefs.getString(KEY_ACTIVE_JOB_CAR, buildCarLabel(carInfo, carYear, carEngine)) ?: ""
         val vin = prefs.getString(KEY_ACTIVE_JOB_VIN, sessionVin) ?: ""
         val prob = prefs.getString(KEY_ACTIVE_JOB_PROB, symptom) ?: ""
         busyAnalyze = true
@@ -446,7 +452,7 @@ private fun RemDocApp(
         focusManager.clearFocus()
         errorBanner = ""
         softBanner = ""
-        val carLabel = buildCarLabel(carInfo, carYear)
+        val carLabel = buildCarLabel(carInfo, carYear, carEngine)
         val combinedSymptom = buildCombinedSymptom(symptom, selectedTags)
         val noteOverride = userMessageText?.trim()?.takeIf { it.isNotEmpty() }
             ?: pendingCaptureNote.trim().takeIf { it.isNotEmpty() }
@@ -513,7 +519,7 @@ private fun RemDocApp(
         } else {
             clean
         }
-        val snap = savedDraftJson ?: lastSnapJson ?: JSONObject().put("car", buildCarLabel(carInfo, carYear))
+        val snap = savedDraftJson ?: lastSnapJson ?: JSONObject().put("car", buildCarLabel(carInfo, carYear, carEngine))
         sendDraftToAi(snap, "Уточнение владельца", fullNote)
     }
 
@@ -555,7 +561,7 @@ private fun RemDocApp(
         keyboard?.hide()
         focusManager.clearFocus()
 
-        val carLabel = buildCarLabel(carInfo, carYear)
+        val carLabel = buildCarLabel(carInfo, carYear, carEngine)
         val engineFuel = effectiveFuelForEngine
         busyScan = true
         scanSecondsLeft = if (noStartMode) 10 else durationSec
@@ -599,7 +605,7 @@ private fun RemDocApp(
                     if (engineFuel == "Гибрид") {
                         softBanner = "Для проверки ДВС на гибриде нажмите педаль газа на стоянке, чтобы запустился бензиновый мотор."
                     } else {
-                        errorBanner = "Двигатель не заведён (0 об/мин). Заведите мотор для записи на холостом ходу или выберите «Нет» в вопросе «Автомобиль заводится?»."
+                        errorBanner = "Двигатель не заведён (0 об/мин). Заведите мотор для записи на холостом ходу или выберите «Нет» в вопросе «Авто заводится?»."
                         return@launch
                     }
                 }
@@ -650,7 +656,7 @@ private fun RemDocApp(
         val dur = ns.durationSec.coerceIn(5, 60)
         val pids = ns.pids
         val mode = inferStepMode(ns)
-        val carLabel = buildCarLabel(carInfo, carYear)
+        val carLabel = buildCarLabel(carInfo, carYear, carEngine)
         val engineFuel = effectiveFuelForEngine
         val stepNote = note.ifBlank { "Доп. замер ($dur сек)" }
         busyScan = true
@@ -714,13 +720,12 @@ private fun RemDocApp(
         if (anyBusy) return
         errorBanner = ""
         if (note.isNotBlank()) pendingCaptureNote = note
-        val demo = buildDemoSnapshot(buildCarLabel(carInfo, carYear).ifBlank { "Демо-автомобиль 2.0" }, durationSec)
+        val demo = buildDemoSnapshot(buildCarLabel(carInfo, carYear, carEngine).ifBlank { "Демо-автомобиль 2.0" }, durationSec)
         val merged = mergeCompositeSnapshots(savedDraftJson, demo, note.ifBlank { "Демонстрационный замер" })
         persistDraft(merged)
         scanStatus = "Сформирован демонстрационный черновик."
         scrollToDraftTrigger += 1
     }
-
     fun toggleLiveStream() {
         if (liveStreaming) {
             stopLiveStream()
@@ -842,6 +847,7 @@ private fun RemDocApp(
         persistDraft(null)
         pendingCaptureNote = ""
         carInfo = ""
+        carEngine = ""
         carYear = ""
         fuelType = "Авто"
         fuelLocked = false
@@ -863,6 +869,7 @@ private fun RemDocApp(
         clearActiveJobPrefs()
         prefs.edit()
             .remove(KEY_CAR_INFO)
+            .remove(KEY_CAR_ENGINE)
             .remove(KEY_CAR_YEAR)
             .remove(KEY_FUEL_TYPE)
             .remove(KEY_SYMPTOM)
@@ -901,7 +908,7 @@ private fun RemDocApp(
                     val o = JSONObject(raw)
                     AiClient.reportAutoIncident(
                         appDeviceId,
-                        buildCarLabel(carInfo, carYear),
+                        buildCarLabel(carInfo, carYear, carEngine),
                         safeDeviceName(context, selectedDevice),
                         o.optString("stage", "app_crash"),
                         o.optString("error", "Crash"),
@@ -951,8 +958,12 @@ private fun RemDocApp(
         }
     }
 
-    BackHandler(enabled = subScreen != SubScreen.NONE || currentTab != MainTab.DIAG) {
-        if (subScreen != SubScreen.NONE) subScreen = SubScreen.NONE else currentTab = MainTab.DIAG
+    BackHandler(enabled = onboardingStep in 1..3 || subScreen != SubScreen.NONE || currentTab != MainTab.DIAG) {
+        when {
+            onboardingStep in 1..3 -> finishOnboarding()
+            subScreen != SubScreen.NONE -> subScreen = SubScreen.NONE
+            else -> currentTab = MainTab.DIAG
+        }
     }
 
     val balanceBadgeText = when {
@@ -967,225 +978,162 @@ private fun RemDocApp(
             else -> safeDeviceName(context, selectedDevice)
         }
     }
+    val isTourActive = onboardingStep in 1..3 && subScreen == SubScreen.NONE
     val tourTargetTab = when (onboardingStep) {
         1 -> MainTab.DTC
         2 -> MainTab.LIVE
         3 -> MainTab.DIAG
         else -> null
     }
-    val tourTitle = when (onboardingStep) {
-        1 -> "Вкладка «Ошибки»"
-        2 -> "Вкладка «Датчики»"
-        3 -> "Вкладка «Разбор»"
-        else -> ""
-    }
-    val tourBody = when (onboardingStep) {
-        1 -> "Здесь можно бесплатно прочитать и сбросить коды ошибок."
-        2 -> "Здесь можно бесплатно смотреть показания датчиков в реальном времени."
-        3 -> "А здесь — глубокая диагностика двигателя по шагам."
-        else -> ""
-    }
 
-    Scaffold(
-        modifier = Modifier.fillMaxSize().background(RemDocColors.Background),
-        containerColor = RemDocColors.Background,
-        topBar = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(RemDocColors.DeepBlue)
-                    .statusBarsPadding()
-                    .padding(horizontal = 14.dp, vertical = 8.dp)
-            ) {
-                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "RemDoc",
-                            color = Color.White,
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "Диагностика двигателя",
-                            color = Color(0xFFD6E4FF),
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Surface(
-                        color = Color(0xFF234680),
-                        shape = RoundedCornerShape(999.dp),
-                        border = BorderStroke(1.dp, Color(0xFF4769A6)),
-                        modifier = Modifier
-                            .heightIn(min = 44.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable {
-                                subScreen = if (subScreen == SubScreen.WALLET) SubScreen.NONE else SubScreen.WALLET
-                                refreshWalletBg()
-                            }
-                    ) {
-                        Box(modifier = Modifier.padding(horizontal = 11.dp), contentAlignment = Alignment.Center) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        Scaffold(
+            modifier = Modifier.fillMaxSize().background(RemDocColors.Background),
+            containerColor = RemDocColors.Background,
+            topBar = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(RemDocColors.DeepBlue)
+                        .statusBarsPadding()
+                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                ) {
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = balanceBadgeText,
+                                text = "RemDoc",
                                 color = Color.White,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Bold,
                                 maxLines = 1,
-                                softWrap = false
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Диагностика двигателя",
+                                color = Color(0xFFD6E4FF),
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
-                    }
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Surface(
-                        color = if (subScreen == SubScreen.HISTORY) RemDocColors.Primary else Color(0xFF1A3666),
-                        shape = RoundedCornerShape(999.dp),
-                        border = BorderStroke(1.dp, Color(0xFF4769A6)),
-                        modifier = Modifier
-                            .heightIn(min = 44.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable {
-                                openedHistorySessionId = null
-                                subScreen = if (subScreen == SubScreen.HISTORY) SubScreen.NONE else SubScreen.HISTORY
-                            }
-                    ) {
-                        Box(modifier = Modifier.padding(horizontal = 11.dp), contentAlignment = Alignment.Center) {
-                            Text(
-                                text = "История",
-                                color = Color.White,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(4.dp))
-                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 44.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { openAdapterPicker() }
-                            .padding(end = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Surface(
+                            color = Color(0xFF234680),
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(1.dp, Color(0xFF4769A6)),
                             modifier = Modifier
-                                .size(8.dp)
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(
-                                    when {
-                                        !btEnabled -> RemDocColors.Danger
-                                        selectedDevice != null -> RemDocColors.OkDot
-                                        else -> RemDocColors.Warn
-                                    }
-                                )
-                        )
-                        Spacer(modifier = Modifier.width(7.dp))
-                        Text(
-                            text = connectedLabel,
-                            color = Color.White,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    if (savedDraftJson != null || steps.isNotEmpty() || carInfo.isNotBlank() || symptom.isNotBlank()) {
-                        TextButton(
-                            onClick = { showResetConfirm = true },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            modifier = Modifier.heightIn(min = 44.dp)
+                                .heightIn(min = 44.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable {
+                                    subScreen = if (subScreen == SubScreen.WALLET) SubScreen.NONE else SubScreen.WALLET
+                                    refreshWalletBg()
+                                }
                         ) {
-                            Text("Новая", color = Color(0xFFD6E4FF), fontSize = 13.sp, maxLines = 1, softWrap = false)
+                            Box(modifier = Modifier.padding(horizontal = 11.dp), contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = balanceBadgeText,
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Surface(
+                            color = if (subScreen == SubScreen.HISTORY) RemDocColors.Primary else Color(0xFF1A3666),
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(1.dp, Color(0xFF4769A6)),
+                            modifier = Modifier
+                                .heightIn(min = 44.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable {
+                                    openedHistorySessionId = null
+                                    subScreen = if (subScreen == SubScreen.HISTORY) SubScreen.NONE else SubScreen.HISTORY
+                                }
+                        ) {
+                            Box(modifier = Modifier.padding(horizontal = 11.dp), contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = "История",
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                         }
                     }
-                }
-            }
-        },
-        bottomBar = {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                AnimatedVisibility(visible = onboardingStep in 1..3 && subScreen == SubScreen.NONE) {
-                    Surface(
-                        color = RemDocColors.DeepBlue,
-                        shape = CardRadius,
-                        shadowElevation = 6.dp,
-                        border = BorderStroke(1.dp, Color(0xFF60A5FA)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 44.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { openAdapterPicker() }
+                                .padding(end = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "$tourTitle ($onboardingStep/3)",
-                                color = Color(0xFF93C5FD),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(
+                                        when {
+                                            !btEnabled -> RemDocColors.Danger
+                                            selectedDevice != null -> RemDocColors.OkDot
+                                            else -> RemDocColors.Warn
+                                        }
+                                    )
                             )
+                            Spacer(modifier = Modifier.width(7.dp))
                             Text(
-                                text = tourBody,
+                                text = connectedLabel,
                                 color = Color.White,
                                 fontSize = 13.sp,
-                                lineHeight = 18.sp
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                        }
+                        if (savedDraftJson != null || steps.isNotEmpty() || carInfo.isNotBlank() || carEngine.isNotBlank() || symptom.isNotBlank()) {
+                            TextButton(
+                                onClick = { showResetConfirm = true },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier.heightIn(min = 44.dp)
                             ) {
-                                TextButton(
-                                    onClick = { finishOnboarding() },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                                ) {
-                                    Text("Пропустить", color = Color(0xFFD6E4FF), fontSize = 12.5.sp)
-                                }
-                                Button(
-                                    onClick = {
-                                        if (onboardingStep >= 3) finishOnboarding()
-                                        else onboardingStep += 1
-                                    },
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = RemDocColors.Primary,
-                                        contentColor = Color.White
-                                    ),
-                                    shape = RoundedCornerShape(10.dp),
-                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
-                                ) {
-                                    Text(
-                                        if (onboardingStep >= 3) "Понятно" else "Далее",
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
+                                Text("Новая", color = Color(0xFFD6E4FF), fontSize = 13.sp, maxLines = 1, softWrap = false)
                             }
                         }
                     }
                 }
+            },
+            bottomBar = {
                 NavigationBar(
                     containerColor = RemDocColors.Card,
                     tonalElevation = 0.dp,
-                    modifier = Modifier.navigationBarsPadding()
+                    modifier = Modifier
+                        .onGloballyPositioned { coords ->
+                            navBarHeightDp = with(density) { coords.size.height.toDp() }
+                        }
+                        .navigationBarsPadding()
                 ) {
                     MainTab.entries.forEach { tab ->
-                        val isTourFocus = tourTargetTab == tab && subScreen == SubScreen.NONE
-                        val selected = (subScreen == SubScreen.NONE && currentTab == tab) || isTourFocus
+                        val selected = if (isTourActive) {
+                            tourTargetTab == tab
+                        } else {
+                            subScreen == SubScreen.NONE && currentTab == tab
+                        }
                         NavigationBarItem(
                             selected = selected,
                             alwaysShowLabel = true,
                             onClick = {
-                                if (onboardingStep in 1..3) finishOnboarding()
+                                if (isTourActive) finishOnboarding()
                                 subScreen = SubScreen.NONE
                                 currentTab = tab
                             },
@@ -1198,9 +1146,9 @@ private fun RemDocApp(
                             },
                             label = { Text(tab.title, fontSize = 11.sp, maxLines = 1, softWrap = false) },
                             colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = if (isTourFocus) RemDocColors.DeepBlue else RemDocColors.Primary,
-                                selectedTextColor = if (isTourFocus) RemDocColors.DeepBlue else RemDocColors.Primary,
-                                indicatorColor = if (isTourFocus) Color(0xFF93C5FD) else RemDocColors.SoftBlue,
+                                selectedIconColor = RemDocColors.Primary,
+                                selectedTextColor = RemDocColors.Primary,
+                                indicatorColor = RemDocColors.SoftBlue,
                                 unselectedIconColor = RemDocColors.Muted,
                                 unselectedTextColor = RemDocColors.Muted
                             )
@@ -1208,689 +1156,712 @@ private fun RemDocApp(
                     }
                 }
             }
-        }
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .imePadding()
-                .onGloballyPositioned { coords ->
-                    if (subScreen == SubScreen.NONE && currentTab == MainTab.DIAG) {
-                        diagViewportRootY = coords.positionInRoot().y
-                    }
-                }
-        ) {
-            when (subScreen) {
-                SubScreen.WALLET -> Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 14.dp, vertical = 12.dp)
-                ) {
-                    WalletScreen(
-                        deviceId = appDeviceId,
-                        wallet = walletState,
-                        savedSessionIds = historyRecords.map { it.sessionId }.toSet(),
-                        onOpenSavedSession = { sid ->
-                            openedHistorySessionId = sid
-                            subScreen = SubScreen.HISTORY
-                        },
-                        onWalletUpdated = { updated ->
-                            walletState = updated
-                            persistWalletCache(updated)
-                        },
-                        onBack = { subScreen = SubScreen.NONE }
-                    )
-                }
-
-                SubScreen.HISTORY -> Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 14.dp, vertical = 12.dp)
-                ) {
-                    HistoryTab(
-                        records = historyRecords,
-                        openedSessionId = openedHistorySessionId,
-                        onSelectSession = { sid -> openedHistorySessionId = sid },
-                        onDeleteSession = { sid ->
-                            val updated = historyRecords.filterNot { it.sessionId == sid }
-                            historyRecords = updated
-                            if (openedHistorySessionId == sid) openedHistorySessionId = null
-                            prefs.edit().putString(KEY_DIAG_HISTORY_JSON, DiagHistoryStore.serialize(updated)).apply()
-                            Toast.makeText(context, "Разбор удалён с устройства.", Toast.LENGTH_SHORT).show()
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .imePadding()
+                    .onGloballyPositioned { coords ->
+                        if (subScreen == SubScreen.NONE && currentTab == MainTab.DIAG) {
+                            diagViewportRootY = coords.positionInRoot().y
                         }
-                    )
-                }
-
-                SubScreen.NONE -> when (currentTab) {
-                    MainTab.DIAG -> Column(
+                    }
+            ) {
+                when (subScreen) {
+                    SubScreen.WALLET -> Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .verticalScroll(diagScrollState)
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
                     ) {
-                        Surface(
-                            color = RemDocColors.TintBlue,
-                            shape = CardRadius,
-                            border = BorderStroke(1.dp, Color(0xFFBFDBFE)),
-                            modifier = Modifier.fillMaxWidth()
+                        WalletScreen(
+                            deviceId = appDeviceId,
+                            wallet = walletState,
+                            savedSessionIds = historyRecords.map { it.sessionId }.toSet(),
+                            onOpenSavedSession = { sid ->
+                                openedHistorySessionId = sid
+                                subScreen = SubScreen.HISTORY
+                            },
+                            onWalletUpdated = { updated ->
+                                walletState = updated
+                                persistWalletCache(updated)
+                            },
+                            onBack = { subScreen = SubScreen.NONE }
+                        )
+                    }
+
+                    SubScreen.HISTORY -> Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                    ) {
+                        HistoryTab(
+                            records = historyRecords,
+                            openedSessionId = openedHistorySessionId,
+                            onSelectSession = { sid -> openedHistorySessionId = sid },
+                            onDeleteSession = { sid ->
+                                val updated = historyRecords.filterNot { it.sessionId == sid }
+                                historyRecords = updated
+                                if (openedHistorySessionId == sid) openedHistorySessionId = null
+                                prefs.edit().putString(KEY_DIAG_HISTORY_JSON, DiagHistoryStore.serialize(updated)).apply()
+                                Toast.makeText(context, "Разбор удалён с устройства.", Toast.LENGTH_SHORT).show()
+                            }
+                        )
+                    }
+
+                    SubScreen.NONE -> when (currentTab) {
+                        MainTab.DIAG -> Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(diagScrollState)
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
-                                Box(
-                                    modifier = Modifier
-                                        .width(4.dp)
-                                        .fillMaxHeight()
-                                        .background(RemDocColors.Primary)
-                                )
-                                Column(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(7.dp)
-                                    ) {
-                                        Icon(
-                                            painter = painterResource(R.drawable.ic_nav_diag),
-                                            contentDescription = null,
-                                            tint = RemDocColors.Primary,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Text(
-                                            text = "Возможности приложения:",
-                                            color = RemDocColors.DeepBlue,
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                    Text(
-                                        text = buildAnnotatedString {
-                                            append("Приложение проанализирует автомобиль ")
-                                            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = RemDocColors.DeepBlue)) {
-                                                append("в разных режимах")
-                                            }
-                                            append(" и подробно опишет ")
-                                            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = RemDocColors.DeepBlue)) {
-                                                append("возможные неисправности")
-                                            }
-                                            append(".")
-                                        },
-                                        color = RemDocColors.Ink,
-                                        fontSize = 13.5.sp,
-                                        lineHeight = 19.sp
-                                    )
+                            Surface(
+                                color = RemDocColors.TintBlue,
+                                shape = CardRadius,
+                                border = BorderStroke(1.dp, Color(0xFFBFDBFE)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
                                     Box(
+                                        modifier = Modifier
+                                            .width(4.dp)
+                                            .fillMaxHeight()
+                                            .background(RemDocColors.Primary)
+                                    )
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                                        ) {
+                                            Icon(
+                                                painter = painterResource(R.drawable.ic_nav_diag),
+                                                contentDescription = null,
+                                                tint = RemDocColors.Primary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                text = "Возможности приложения:",
+                                                color = RemDocColors.DeepBlue,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                        Text(
+                                            text = buildAnnotatedString {
+                                                append("Приложение проанализирует автомобиль ")
+                                                withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = RemDocColors.DeepBlue)) {
+                                                    append("в разных режимах")
+                                                }
+                                                append(" и подробно опишет ")
+                                                withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = RemDocColors.DeepBlue)) {
+                                                    append("возможные неисправности")
+                                                }
+                                                append(".")
+                                            },
+                                            color = RemDocColors.Ink,
+                                            fontSize = 13.5.sp,
+                                            lineHeight = 19.sp
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 44.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable { showWelcome = true }
+                                                .padding(vertical = 6.dp),
+                                            contentAlignment = Alignment.CenterStart
+                                        ) {
+                                            Text(
+                                                text = buildAnnotatedString {
+                                                    append("(Для глубокого анализа следуйте ")
+                                                    withStyle(
+                                                        SpanStyle(
+                                                            color = RemDocColors.Primary,
+                                                            fontWeight = FontWeight.Bold,
+                                                            textDecoration = TextDecoration.Underline
+                                                        )
+                                                    ) {
+                                                        append("ИНСТРУКЦИИ")
+                                                    }
+                                                    append(")")
+                                                },
+                                                color = RemDocColors.Muted,
+                                                fontSize = 12.5.sp,
+                                                lineHeight = 17.sp
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (errorBanner.isNotBlank()) {
+                                Surface(
+                                    color = RemDocColors.DangerBg,
+                                    shape = FieldRadius,
+                                    border = BorderStroke(1.dp, RemDocColors.Danger.copy(alpha = 0.35f))
+                                ) {
+                                    Text(
+                                        errorBanner,
+                                        color = RemDocColors.Danger,
+                                        fontSize = 13.sp,
+                                        modifier = Modifier.fillMaxWidth().padding(12.dp)
+                                    )
+                                }
+                            }
+                            if (softBanner.isNotBlank()) {
+                                Surface(
+                                    color = RemDocColors.TintBlue,
+                                    shape = FieldRadius,
+                                    border = BorderStroke(1.dp, RemDocColors.SoftBlue)
+                                ) {
+                                    Text(
+                                        softBanner,
+                                        color = RemDocColors.DeepBlue,
+                                        fontSize = 13.sp,
+                                        modifier = Modifier.fillMaxWidth().padding(12.dp)
+                                    )
+                                }
+                            }
+                            Card(
+                                colors = remDocCardColors(),
+                                shape = CardRadius,
+                                border = BorderStroke(1.dp, RemDocColors.Border)
+                            ) {
+                                Column(modifier = Modifier.padding(14.dp)) {
+                                    Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .heightIn(min = 44.dp)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .clickable { showWelcome = true }
-                                            .padding(vertical = 6.dp),
-                                        contentAlignment = Alignment.CenterStart
+                                            .clickable { step1Expanded = !step1Expanded },
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            text = buildAnnotatedString {
-                                                append("(Для глубокого анализа следуйте ")
-                                                withStyle(
-                                                    SpanStyle(
-                                                        color = RemDocColors.Primary,
-                                                        fontWeight = FontWeight.Bold,
-                                                        textDecoration = TextDecoration.Underline
-                                                    )
-                                                ) {
-                                                    append("ИНСТРУКЦИИ")
-                                                }
-                                                append(")")
-                                            },
-                                            color = RemDocColors.Muted,
-                                            fontSize = 12.5.sp,
-                                            lineHeight = 17.sp
+                                            text = "ШАГ 1 • Данные авто и запись",
+                                            color = RemDocColors.Ink,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                        )
+                                        Text(
+                                            text = if (step1Expanded) "⌄" else "›",
+                                            color = RemDocColors.Primary,
+                                            fontSize = 22.sp,
+                                            fontWeight = FontWeight.Medium
                                         )
                                     }
-                                }
-                            }
-                        }
 
-                        if (errorBanner.isNotBlank()) {
-                            Surface(
-                                color = RemDocColors.DangerBg,
-                                shape = FieldRadius,
-                                border = BorderStroke(1.dp, RemDocColors.Danger.copy(alpha = 0.35f))
-                            ) {
-                                Text(
-                                    errorBanner,
-                                    color = RemDocColors.Danger,
-                                    fontSize = 13.sp,
-                                    modifier = Modifier.fillMaxWidth().padding(12.dp)
-                                )
-                            }
-                        }
-                        if (softBanner.isNotBlank()) {
-                            Surface(
-                                color = RemDocColors.TintBlue,
-                                shape = FieldRadius,
-                                border = BorderStroke(1.dp, RemDocColors.SoftBlue)
-                            ) {
-                                Text(
-                                    softBanner,
-                                    color = RemDocColors.DeepBlue,
-                                    fontSize = 13.sp,
-                                    modifier = Modifier.fillMaxWidth().padding(12.dp)
-                                )
-                            }
-                        }
-                        Card(
-                            colors = remDocCardColors(),
-                            shape = CardRadius,
-                            border = BorderStroke(1.dp, RemDocColors.Border)
-                        ) {
-                            Column(modifier = Modifier.padding(14.dp)) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 44.dp)
-                                        .clickable { step1Expanded = !step1Expanded },
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "ШАГ 1 • Данные авто и запись",
-                                        color = RemDocColors.Ink,
-                                        fontSize = 13.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f).padding(end = 8.dp)
-                                    )
-                                    Text(
-                                        text = if (step1Expanded) "⌄" else "›",
-                                        color = RemDocColors.Primary,
-                                        fontSize = 22.sp,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                }
-
-                                AnimatedVisibility(visible = step1Expanded) {
-                                    Column(
-                                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                                        modifier = Modifier.padding(top = 6.dp)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalAlignment = Alignment.Top
+                                    AnimatedVisibility(visible = step1Expanded) {
+                                        Column(
+                                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                                            modifier = Modifier.padding(top = 6.dp)
                                         ) {
-                                            OutlinedTextField(
-                                                value = carInfo,
-                                                onValueChange = { v ->
-                                                    carInfo = v
-                                                    prefs.edit().putString(KEY_CAR_INFO, v).apply()
-                                                    if (!fuelLocked) fuelAutoDetected = detectFuelFromCarText(v)
-                                                },
-                                                label = { Text("Авто и двигатель") },
-                                                placeholder = { Text("Skoda Octavia 1.4 TSI") },
-                                                maxLines = 2,
-                                                colors = remDocFieldColors(),
-                                                shape = FieldRadius,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            OutlinedTextField(
-                                                value = carYear,
-                                                onValueChange = { v ->
-                                                    val d = v.filter { it.isDigit() }.take(4)
-                                                    carYear = d
-                                                    prefs.edit().putString(KEY_CAR_YEAR, d).apply()
-                                                },
-                                                label = { Text("Год") },
-                                                placeholder = { Text("2016") },
-                                                singleLine = true,
-                                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                                colors = remDocFieldColors(),
-                                                shape = FieldRadius,
-                                                modifier = Modifier.width(92.dp)
-                                            )
-                                        }
-
-                                        Column {
-                                            Text(
-                                                text = if (!fuelLocked && fuelAutoDetected != null) {
-                                                    "Тип топлива (определено: $fuelAutoDetected)"
-                                                } else {
-                                                    "Тип топлива"
-                                                },
-                                                color = RemDocColors.Muted,
-                                                fontSize = 12.sp
-                                            )
-                                            Spacer(modifier = Modifier.height(4.dp))
-                                            val visibleFuels = if (fuelExpanded) {
-                                                FUEL_OPTIONS
-                                            } else {
-                                                listOf("Авто", "Бензин", "Дизель") +
-                                                    if (fuelType == "Газ / ГБО" || fuelType == "Гибрид") listOf(fuelType) else emptyList()
-                                            }
-                                            FlowRow(
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                                            ) {
-                                                visibleFuels.forEach { option ->
-                                                    FilterChip(
-                                                        selected = fuelType == option,
-                                                        onClick = { handleFuelSelection(option) },
-                                                        label = { Text(option, maxLines = 1, softWrap = false, fontSize = 12.5.sp) },
-                                                        colors = remDocChipColors()
-                                                    )
-                                                }
-                                                if (!fuelExpanded) {
-                                                    FilterChip(
-                                                        selected = false,
-                                                        onClick = { fuelExpanded = true },
-                                                        label = { Text("Ещё ›", maxLines = 1, softWrap = false, fontSize = 12.5.sp) },
-                                                        colors = remDocChipColors()
-                                                    )
-                                                }
-                                            }
-                                            if (fuelExpanded) {
-                                                Text(
-                                                    text = "Скрыть",
-                                                    color = RemDocColors.Primary,
-                                                    fontSize = 12.sp,
-                                                    modifier = Modifier
-                                                        .clip(RoundedCornerShape(6.dp))
-                                                        .clickable { fuelExpanded = false }
-                                                        .padding(horizontal = 4.dp, vertical = 4.dp)
-                                                )
-                                            }
-                                        }
-
-                                        if (!engineRunningDetected) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                            ) {
-                                                Text(
-                                                    text = "Автомобиль заводится?",
-                                                    color = RemDocColors.Ink,
-                                                    fontSize = 13.5.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                    modifier = Modifier.weight(1f)
-                                                )
-                                                FilterChip(
-                                                    selected = !noStartMode,
-                                                    onClick = { noStartMode = false },
-                                                    label = { Text("Да", maxLines = 1, softWrap = false, fontSize = 13.sp) },
-                                                    colors = remDocChipColors()
-                                                )
-                                                FilterChip(
-                                                    selected = noStartMode,
-                                                    onClick = { noStartMode = true },
-                                                    label = { Text("Нет", maxLines = 1, softWrap = false, fontSize = 13.sp) },
-                                                    colors = remDocChipColors()
-                                                )
-                                            }
-                                        }
-
-                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
-                                                verticalAlignment = Alignment.CenterVertically
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalAlignment = Alignment.Top
                                             ) {
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
-                                                        "Что с автомобилем?",
-                                                        color = RemDocColors.Ink,
-                                                        fontSize = 14.sp,
-                                                        fontWeight = FontWeight.Medium
-                                                    )
-                                                    Text(
-                                                        "Опишите проблему своими словами (можно голосовым →)",
-                                                        color = RemDocColors.Muted,
-                                                        fontSize = 11.5.sp,
-                                                        lineHeight = 15.sp
-                                                    )
-                                                }
-                                                Spacer(modifier = Modifier.width(8.dp))
-                                                VoiceMicButton(
-                                                    controller = voiceController,
-                                                    enabled = !anyBusy,
-                                                    modifier = Modifier.size(44.dp)
+                                                OutlinedTextField(
+                                                    value = carInfo,
+                                                    onValueChange = { v ->
+                                                        carInfo = v
+                                                        prefs.edit().putString(KEY_CAR_INFO, v).apply()
+                                                        if (!fuelLocked) fuelAutoDetected = detectFuelFromCarText("$v $carEngine")
+                                                    },
+                                                    label = { Text("Авто") },
+                                                    placeholder = { Text("Марка и модель") },
+                                                    singleLine = true,
+                                                    colors = remDocFieldColors(),
+                                                    shape = FieldRadius,
+                                                    modifier = Modifier.weight(1f)
                                                 )
-                                            }
-                                            if (voiceController.isListening && voiceController.partialText.isNotBlank()) {
-                                                Text("Слышу: ${voiceController.partialText}", color = RemDocColors.Primary, fontSize = 12.sp)
-                                            } else if (voiceController.hintText.isNotBlank()) {
-                                                Text(
-                                                    voiceController.hintText,
-                                                    color = if (voiceController.isError) RemDocColors.Danger else RemDocColors.Muted,
-                                                    fontSize = 12.sp
+                                                OutlinedTextField(
+                                                    value = carYear,
+                                                    onValueChange = { v ->
+                                                        val d = v.filter { it.isDigit() }.take(4)
+                                                        carYear = d
+                                                        prefs.edit().putString(KEY_CAR_YEAR, d).apply()
+                                                    },
+                                                    label = { Text("Год") },
+                                                    placeholder = { Text("2016") },
+                                                    singleLine = true,
+                                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                                    colors = remDocFieldColors(),
+                                                    shape = FieldRadius,
+                                                    modifier = Modifier.width(88.dp)
                                                 )
                                             }
                                             OutlinedTextField(
-                                                value = symptom,
-                                                onValueChange = {
-                                                    symptom = it
-                                                    prefs.edit().putString(KEY_SYMPTOM, it).apply()
+                                                value = carEngine,
+                                                onValueChange = { v ->
+                                                    carEngine = v
+                                                    prefs.edit().putString(KEY_CAR_ENGINE, v).apply()
+                                                    if (!fuelLocked) fuelAutoDetected = detectFuelFromCarText("$carInfo $v")
                                                 },
-                                                placeholder = { Text("Что происходит, когда началось и что уже меняли") },
-                                                minLines = 3,
-                                                maxLines = 6,
+                                                label = { Text("Двигатель") },
+                                                placeholder = { Text("Объём или код (напр. 1.6, CFNA)") },
+                                                singleLine = true,
                                                 colors = remDocFieldColors(),
                                                 shape = FieldRadius,
                                                 modifier = Modifier.fillMaxWidth()
                                             )
-                                        }
 
-                                        Column {
-                                            Text("Когда проявляется (по желанию)", color = RemDocColors.Muted, fontSize = 12.sp)
-                                            Spacer(modifier = Modifier.height(4.dp))
-                                            val visibleTags = if (tagsExpanded) {
-                                                CONDITION_TAGS
-                                            } else {
-                                                val base = listOf("На холодную", "Под нагрузкой")
-                                                (base + selectedTags.filterNot { it in base }).distinct()
+                                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                Text(
+                                                    text = if (!fuelLocked && fuelAutoDetected != null) {
+                                                        "Тип топлива (определено: $fuelAutoDetected)"
+                                                    } else {
+                                                        "Тип топлива"
+                                                    },
+                                                    color = RemDocColors.Muted,
+                                                    fontSize = 12.sp
+                                                )
+                                                val visibleFuels = if (fuelExpanded) {
+                                                    FUEL_OPTIONS
+                                                } else {
+                                                    listOf("Авто", "Бензин", "Дизель") +
+                                                        if (fuelType == "Газ / ГБО" || fuelType == "Гибрид") listOf(fuelType) else emptyList()
+                                                }
+                                                FlowRow(
+                                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    visibleFuels.forEach { option ->
+                                                        CompactChip(
+                                                            text = option,
+                                                            selected = fuelType == option,
+                                                            onClick = { handleFuelSelection(option) }
+                                                        )
+                                                    }
+                                                    if (!fuelExpanded) {
+                                                        CompactChip(
+                                                            text = "Ещё",
+                                                            selected = false,
+                                                            onClick = { fuelExpanded = true }
+                                                        )
+                                                    }
+                                                }
+                                                if (fuelExpanded) {
+                                                    Text(
+                                                        text = "Скрыть",
+                                                        color = RemDocColors.Primary,
+                                                        fontSize = 12.sp,
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(6.dp))
+                                                            .clickable { fuelExpanded = false }
+                                                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                                                    )
+                                                }
                                             }
-                                            FlowRow(
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                                            ) {
-                                                visibleTags.forEach { tag ->
-                                                    val picked = tag in selectedTags
-                                                    FilterChip(
-                                                        selected = picked,
-                                                        onClick = {
-                                                            selectedTags = if (picked) selectedTags - tag else selectedTags + tag
+
+                                            if (!engineRunningDetected) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "Авто заводится?",
+                                                        color = RemDocColors.Muted,
+                                                        fontSize = 13.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                    CompactChip(
+                                                        text = "Да",
+                                                        selected = !noStartMode,
+                                                        onClick = { noStartMode = false }
+                                                    )
+                                                    CompactChip(
+                                                        text = "Нет",
+                                                        selected = noStartMode,
+                                                        onClick = { noStartMode = true }
+                                                    )
+                                                }
+                                            }
+
+                                            HorizontalDivider(color = RemDocColors.Border)
+
+                                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            "Что с автомобилем?",
+                                                            color = RemDocColors.Ink,
+                                                            fontSize = 14.5.sp,
+                                                            fontWeight = FontWeight.SemiBold
+                                                        )
+                                                        Text(
+                                                            "Опишите проблему своими словами (можно голосовым →)",
+                                                            color = RemDocColors.Muted,
+                                                            fontSize = 11.5.sp,
+                                                            lineHeight = 15.sp
+                                                        )
+                                                    }
+                                                    Spacer(modifier = Modifier.width(8.dp))
+                                                    VoiceMicButton(
+                                                        controller = voiceController,
+                                                        enabled = !anyBusy,
+                                                        modifier = Modifier.size(44.dp)
+                                                    )
+                                                }
+                                                if (voiceController.isListening && voiceController.partialText.isNotBlank()) {
+                                                    Text("Слышу: ${voiceController.partialText}", color = RemDocColors.Primary, fontSize = 12.sp)
+                                                } else if (voiceController.hintText.isNotBlank()) {
+                                                    Text(
+                                                        voiceController.hintText,
+                                                        color = if (voiceController.isError) RemDocColors.Danger else RemDocColors.Muted,
+                                                        fontSize = 12.sp
+                                                    )
+                                                }
+                                                OutlinedTextField(
+                                                    value = symptom,
+                                                    onValueChange = {
+                                                        symptom = it
+                                                        prefs.edit().putString(KEY_SYMPTOM, it).apply()
+                                                    },
+                                                    placeholder = { Text("Например: троит на холодную, не тянет в горку, менял свечи") },
+                                                    minLines = 3,
+                                                    maxLines = 6,
+                                                    colors = remDocFieldColors(),
+                                                    shape = FieldRadius,
+                                                    modifier = Modifier.fillMaxWidth()
+                                                )
+                                            }
+
+                                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                Text("Когда проявляется (по желанию)", color = RemDocColors.Muted, fontSize = 12.sp)
+                                                val visibleTags = if (tagsExpanded) {
+                                                    CONDITION_TAGS
+                                                } else {
+                                                    val base = listOf("На холодную", "Под нагрузкой")
+                                                    (base + selectedTags.filterNot { it in base }).distinct()
+                                                }
+                                                FlowRow(
+                                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    visibleTags.forEach { tag ->
+                                                        val picked = tag in selectedTags
+                                                        CompactChip(
+                                                            text = tag,
+                                                            selected = picked,
+                                                            onClick = {
+                                                                selectedTags = if (picked) selectedTags - tag else selectedTags + tag
+                                                            }
+                                                        )
+                                                    }
+                                                    if (!tagsExpanded) {
+                                                        CompactChip(
+                                                            text = "Ещё",
+                                                            selected = false,
+                                                            onClick = { tagsExpanded = true }
+                                                        )
+                                                    }
+                                                }
+                                                if (tagsExpanded) {
+                                                    Text(
+                                                        text = "Скрыть",
+                                                        color = RemDocColors.Primary,
+                                                        fontSize = 12.sp,
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(6.dp))
+                                                            .clickable { tagsExpanded = false }
+                                                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+
+                                            if (dtcStored.isNotEmpty() || dtcPending.isNotEmpty()) {
+                                                Surface(
+                                                    color = RemDocColors.TintBlue,
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    border = BorderStroke(1.dp, RemDocColors.SoftBlue)
+                                                ) {
+                                                    Text(
+                                                        text = "Подхвачены коды текущей сессии: ${(dtcStored + dtcPending).distinct().joinToString(", ")}",
+                                                        color = RemDocColors.DeepBlue,
+                                                        fontSize = 12.sp,
+                                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)
+                                                    )
+                                                }
+                                            }
+
+                                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Button(
+                                                    onClick = { startPrimaryScan(20) },
+                                                    enabled = !anyBusy,
+                                                    colors = ButtonDefaults.buttonColors(containerColor = RemDocColors.Primary, contentColor = Color.White),
+                                                    shape = FieldRadius,
+                                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                                                ) {
+                                                    Text(
+                                                        text = when {
+                                                            busyScan && scanSecondsLeft > 0 -> "Запись: $scanSecondsLeft сек"
+                                                            busyScan -> "Запись..."
+                                                            noStartMode -> "Записать запуск"
+                                                            else -> "Записать датчики"
                                                         },
-                                                        label = { Text(tag, fontSize = 12.sp, maxLines = 1, softWrap = false) },
-                                                        colors = remDocChipColors()
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1,
+                                                        softWrap = false
                                                     )
                                                 }
-                                                if (!tagsExpanded) {
-                                                    FilterChip(
-                                                        selected = false,
-                                                        onClick = { tagsExpanded = true },
-                                                        label = { Text("Ещё ›", fontSize = 12.sp, maxLines = 1, softWrap = false) },
-                                                        colors = remDocChipColors()
+                                                if (busyScan) {
+                                                    OutlinedButton(
+                                                        onClick = { cancelActiveWork() },
+                                                        shape = FieldRadius,
+                                                        border = BorderStroke(1.dp, RemDocColors.Danger),
+                                                        modifier = Modifier.heightIn(min = 48.dp)
+                                                    ) {
+                                                        Text("Прервать", color = RemDocColors.Danger, maxLines = 1, softWrap = false)
+                                                    }
+                                                } else if (testerMode) {
+                                                    OutlinedButton(
+                                                        onClick = { recordDemoSnapshot(20) },
+                                                        enabled = !anyBusy,
+                                                        shape = FieldRadius,
+                                                        border = BorderStroke(1.dp, RemDocColors.Border),
+                                                        modifier = Modifier.heightIn(min = 48.dp)
+                                                    ) {
+                                                        Text("Демо", color = RemDocColors.DeepBlue, maxLines = 1, softWrap = false)
+                                                    }
+                                                }
+                                            }
+
+                                            if (scanStatus.isNotBlank()) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    if (busyScan) {
+                                                        CircularProgressIndicator(
+                                                            modifier = Modifier.size(16.dp),
+                                                            strokeWidth = 2.dp,
+                                                            color = RemDocColors.Primary
+                                                        )
+                                                    }
+                                                    Text(
+                                                        text = if (busyScan && scanSecondsLeft > 0) {
+                                                            "$scanStatus (осталось $scanSecondsLeft сек)"
+                                                        } else {
+                                                            scanStatus
+                                                        },
+                                                        color = RemDocColors.Muted,
+                                                        fontSize = 12.sp
                                                     )
                                                 }
                                             }
-                                            if (tagsExpanded) {
-                                                Text(
-                                                    text = "Скрыть",
-                                                    color = RemDocColors.Primary,
-                                                    fontSize = 12.sp,
-                                                    modifier = Modifier
-                                                        .clip(RoundedCornerShape(6.dp))
-                                                        .clickable { tagsExpanded = false }
-                                                        .padding(horizontal = 4.dp, vertical = 4.dp)
-                                                )
-                                            }
-                                        }
 
-                                        if (dtcStored.isNotEmpty() || dtcPending.isNotEmpty()) {
-                                            Surface(
-                                                color = RemDocColors.TintBlue,
-                                                shape = RoundedCornerShape(10.dp),
-                                                border = BorderStroke(1.dp, RemDocColors.SoftBlue)
-                                            ) {
-                                                Text(
-                                                    text = "Подхвачены коды текущей сессии: ${(dtcStored + dtcPending).distinct().joinToString(", ")}",
-                                                    color = RemDocColors.DeepBlue,
-                                                    fontSize = 12.sp,
-                                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)
-                                                )
-                                            }
+                                            Text(
+                                                text = "Замер бесплатный. 49 ₽ спишутся только после готового ответа.",
+                                                color = RemDocColors.Muted,
+                                                fontSize = 12.sp
+                                            )
                                         }
+                                    }
+                                }
+                            }
 
+                            val draft = savedDraftJson
+                            if (draft != null) {
+                                Card(
+                                    colors = remDocCardColors(),
+                                    shape = CardRadius,
+                                    border = BorderStroke(1.dp, RemDocColors.Primary.copy(alpha = 0.5f)),
+                                    modifier = Modifier.onGloballyPositioned { draftCardY = it.positionInRoot().y }
+                                ) {
+                                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text("Черновик замера готов", color = RemDocColors.DeepBlue, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            text = "Замеров в серии: ${draft.optInt("composite_chunks", 1)} из $MAX_COMPOSITE_CHUNKS • Параметров: ${metricsCount(draft)}",
+                                            color = RemDocColors.Muted,
+                                            fontSize = 12.sp
+                                        )
                                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             Button(
-                                                onClick = { startPrimaryScan(20) },
+                                                onClick = {
+                                                    sendDraftToAi(
+                                                        draft,
+                                                        if (steps.isEmpty()) "Первичный разбор" else "Повторный замер"
+                                                    )
+                                                },
                                                 enabled = !anyBusy,
                                                 colors = ButtonDefaults.buttonColors(containerColor = RemDocColors.Primary, contentColor = Color.White),
                                                 shape = FieldRadius,
                                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                                             ) {
-                                                Text(
-                                                    text = when {
-                                                        busyScan && scanSecondsLeft > 0 -> "Запись: $scanSecondsLeft сек"
-                                                        busyScan -> "Запись..."
-                                                        noStartMode -> "Записать запуск"
-                                                        else -> "Записать датчики"
-                                                    },
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    maxLines = 1,
-                                                    softWrap = false
-                                                )
+                                                Text("Отправить на разбор", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                                             }
-                                            if (busyScan) {
-                                                OutlinedButton(
-                                                    onClick = { cancelActiveWork() },
-                                                    shape = FieldRadius,
-                                                    border = BorderStroke(1.dp, RemDocColors.Danger),
-                                                    modifier = Modifier.heightIn(min = 48.dp)
-                                                ) {
-                                                    Text("Прервать", color = RemDocColors.Danger, maxLines = 1, softWrap = false)
-                                                }
-                                            } else if (testerMode) {
-                                                OutlinedButton(
-                                                    onClick = { recordDemoSnapshot(20) },
-                                                    enabled = !anyBusy,
-                                                    shape = FieldRadius,
-                                                    border = BorderStroke(1.dp, RemDocColors.Border),
-                                                    modifier = Modifier.heightIn(min = 48.dp)
-                                                ) {
-                                                    Text("Демо", color = RemDocColors.DeepBlue, maxLines = 1, softWrap = false)
-                                                }
-                                            }
-                                        }
-
-                                        if (scanStatus.isNotBlank()) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            OutlinedButton(
+                                                onClick = { persistDraft(null); pendingCaptureNote = "" },
+                                                enabled = !anyBusy,
+                                                shape = FieldRadius,
+                                                border = BorderStroke(1.dp, RemDocColors.Border),
+                                                modifier = Modifier.heightIn(min = 48.dp)
                                             ) {
-                                                if (busyScan) {
-                                                    CircularProgressIndicator(
-                                                        modifier = Modifier.size(16.dp),
-                                                        strokeWidth = 2.dp,
-                                                        color = RemDocColors.Primary
-                                                    )
-                                                }
-                                                Text(
-                                                    text = if (busyScan && scanSecondsLeft > 0) {
-                                                        "$scanStatus (осталось $scanSecondsLeft сек)"
-                                                    } else {
-                                                        scanStatus
-                                                    },
-                                                    color = RemDocColors.Muted,
-                                                    fontSize = 12.sp
-                                                )
+                                                Text("Удалить", color = RemDocColors.Muted, maxLines = 1, softWrap = false)
                                             }
                                         }
+                                    }
+                                }
+                            }
 
-                                        Text(
-                                            text = "Замер бесплатный. 49 ₽ спишутся только после готового ответа.",
-                                            color = RemDocColors.Muted,
-                                            fontSize = 12.sp
+                            if (busyAnalyze) {
+                                AnalysisProgressCard(active = true, fallbackText = analyzeStatus)
+                            }
+
+                            if (steps.isNotEmpty()) {
+                                ResultCards(
+                                    steps = steps,
+                                    busy = anyBusy,
+                                    hasAdapter = selectedDevice != null && btEnabled,
+                                    hasPendingDraft = savedDraftJson != null,
+                                    onShareReport = {
+                                        val txt = buildShareReportText(
+                                            car = buildCarLabel(carInfo, carYear, carEngine),
+                                            vin = sessionVin,
+                                            date = currentDateText(),
+                                            symptom = buildCombinedSymptom(symptom, selectedTags),
+                                            steps = steps,
+                                            snapshotJson = lastSnapJson?.toString() ?: ""
                                         )
-                                    }
-                                }
-                            }
-                        }
-
-                        val draft = savedDraftJson
-                        if (draft != null) {
-                            Card(
-                                colors = remDocCardColors(),
-                                shape = CardRadius,
-                                border = BorderStroke(1.dp, RemDocColors.Primary.copy(alpha = 0.5f)),
-                                modifier = Modifier.onGloballyPositioned { draftCardY = it.positionInRoot().y }
-                            ) {
-                                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text("Черновик замера готов", color = RemDocColors.DeepBlue, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                                    Text(
-                                        text = "Замеров в серии: ${draft.optInt("composite_chunks", 1)} из $MAX_COMPOSITE_CHUNKS • Параметров: ${metricsCount(draft)}",
-                                        color = RemDocColors.Muted,
-                                        fontSize = 12.sp
-                                    )
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Button(
-                                            onClick = {
-                                                sendDraftToAi(
-                                                    draft,
-                                                    if (steps.isEmpty()) "Первичный разбор" else "Повторный замер"
-                                                )
-                                            },
-                                            enabled = !anyBusy,
-                                            colors = ButtonDefaults.buttonColors(containerColor = RemDocColors.Primary, contentColor = Color.White),
-                                            shape = FieldRadius,
-                                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                                        ) {
-                                            Text("Отправить на разбор", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                                        shareDiagReport(context, txt)
+                                    },
+                                    onLatestStepPositioned = { y -> latestStepY = y },
+                                    onRecordNextStep = { ns, questions, note ->
+                                        startNextStepScan(ns, questions, note)
+                                    },
+                                    onRecordDemoNextStep = { ns, questions, note ->
+                                        val combined = when {
+                                            note.isNotBlank() && questions.isNotEmpty() ->
+                                                "Вопросы: ${questions.joinToString("; ")}\nОтвет владельца: $note"
+                                            note.isNotBlank() -> note
+                                            else -> ""
                                         }
-                                        OutlinedButton(
-                                            onClick = { persistDraft(null); pendingCaptureNote = "" },
-                                            enabled = !anyBusy,
-                                            shape = FieldRadius,
-                                            border = BorderStroke(1.dp, RemDocColors.Border),
-                                            modifier = Modifier.heightIn(min = 48.dp)
-                                        ) {
-                                            Text("Удалить", color = RemDocColors.Muted, maxLines = 1, softWrap = false)
-                                        }
+                                        recordDemoSnapshot(ns.durationSec.coerceIn(5, 60), combined)
+                                    },
+                                    onSendReply = { questions, reply ->
+                                        sendFollowUpReply(questions, reply)
                                     }
-                                }
+                                )
                             }
+                            Spacer(modifier = Modifier.height(16.dp))
                         }
-
-                        if (busyAnalyze) {
-                            AnalysisProgressCard(active = true, fallbackText = analyzeStatus)
-                        }
-
-                        if (steps.isNotEmpty()) {
-                            ResultCards(
-                                steps = steps,
+                        MainTab.LIVE -> Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                        ) {
+                            LiveParamsTab(
+                                device = selectedDevice,
                                 busy = anyBusy,
-                                hasAdapter = selectedDevice != null && btEnabled,
-                                hasPendingDraft = savedDraftJson != null,
-                                onShareReport = {
-                                    val txt = buildShareReportText(
-                                        car = buildCarLabel(carInfo, carYear),
-                                        vin = sessionVin,
-                                        date = currentDateText(),
-                                        symptom = buildCombinedSymptom(symptom, selectedTags),
-                                        steps = steps,
-                                        snapshotJson = lastSnapJson?.toString() ?: ""
+                                streaming = liveStreaming,
+                                rows = liveRows,
+                                status = liveStatus,
+                                testerMode = testerMode,
+                                fuelType = if (fuelType == "Авто") fuelAutoDetected.orEmpty() else fuelType,
+                                fuelAutoDetected = !fuelLocked && fuelAutoDetected != null,
+                                fuelLocked = fuelLocked,
+                                onFuelTypeChange = { picked ->
+                                    handleFuelSelection(if (picked.isBlank()) "Авто" else picked)
+                                },
+                                onToggleStream = { toggleLiveStream() },
+                                onShowDemo = {
+                                    liveRows = listOf(
+                                        LivePidRow("rpm", "Обороты двигателя", "760", "об/мин"),
+                                        LivePidRow("coolant", "Температура ОЖ", "88", "°C"),
+                                        LivePidRow("ctrl_mod_v", "Напряжение модуля ЭБУ", "14.1", "В"),
+                                        LivePidRow("load", "Расчётная нагрузка", "19", "%"),
+                                        LivePidRow("map", "Давление во впуске MAP", "0.34", "бар")
                                     )
-                                    shareDiagReport(context, txt)
+                                    liveStatus = "Показаны демонстрационные данные."
                                 },
-                                onLatestStepPositioned = { y -> latestStepY = y },
-                                onRecordNextStep = { ns, questions, note ->
-                                    startNextStepScan(ns, questions, note)
-                                },
-                                onRecordDemoNextStep = { ns, questions, note ->
-                                    val combined = when {
-                                        note.isNotBlank() && questions.isNotEmpty() ->
-                                            "Вопросы: ${questions.joinToString("; ")}\nОтвет владельца: $note"
-                                        note.isNotBlank() -> note
-                                        else -> ""
-                                    }
-                                    recordDemoSnapshot(ns.durationSec.coerceIn(5, 60), combined)
-                                },
-                                onSendReply = { questions, reply ->
-                                    sendFollowUpReply(questions, reply)
-                                }
+                                onGoToDiag = { currentTab = MainTab.DIAG }
                             )
                         }
-                        Spacer(modifier = Modifier.height(16.dp))
-                    }
 
-                    MainTab.LIVE -> Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 14.dp, vertical = 12.dp)
-                    ) {
-                        LiveParamsTab(
-                            device = selectedDevice,
-                            busy = anyBusy,
-                            streaming = liveStreaming,
-                            rows = liveRows,
-                            status = liveStatus,
-                            testerMode = testerMode,
-                            fuelType = if (fuelType == "Авто") fuelAutoDetected.orEmpty() else fuelType,
-                            fuelAutoDetected = !fuelLocked && fuelAutoDetected != null,
-                            fuelLocked = fuelLocked,
-                            onFuelTypeChange = { picked ->
-                                handleFuelSelection(if (picked.isBlank()) "Авто" else picked)
-                            },
-                            onToggleStream = { toggleLiveStream() },
-                            onShowDemo = {
-                                liveRows = listOf(
-                                    LivePidRow("rpm", "Обороты двигателя", "760", "об/мин"),
-                                    LivePidRow("coolant", "Температура ОЖ", "88", "°C"),
-                                    LivePidRow("ctrl_mod_v", "Напряжение модуля ЭБУ", "14.1", "В"),
-                                    LivePidRow("load", "Расчётная нагрузка", "19", "%"),
-                                    LivePidRow("map", "Давление во впуске MAP", "0.34", "бар")
-                                )
-                                liveStatus = "Показаны демонстрационные данные."
-                            },
-                            onGoToDiag = { currentTab = MainTab.DIAG }
-                        )
-                    }
+                        MainTab.DTC -> Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                        ) {
+                            DtcTab(
+                                device = selectedDevice,
+                                busy = anyBusy,
+                                testerMode = testerMode,
+                                stored = dtcStored,
+                                pending = dtcPending,
+                                status = dtcStatus,
+                                erasedArchive = erasedArchive,
+                                includeErased = includeErased,
+                                onToggleIncludeErased = { includeErased = it },
+                                onReadDtcs = { readDtcsAction() },
+                                onClearDtcs = { clearDtcsConfirmed() },
+                                onShowDemo = {
+                                    dtcStored = listOf("P0171")
+                                    dtcPending = listOf("P0300")
+                                    dtcStatus = "Показаны демонстрационные коды ошибок."
+                                },
+                                onGoToDiag = { currentTab = MainTab.DIAG }
+                            )
+                        }
 
-                    MainTab.DTC -> Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 14.dp, vertical = 12.dp)
-                    ) {
-                        DtcTab(
-                            device = selectedDevice,
-                            busy = anyBusy,
-                            testerMode = testerMode,
-                            stored = dtcStored,
-                            pending = dtcPending,
-                            status = dtcStatus,
-                            erasedArchive = erasedArchive,
-                            includeErased = includeErased,
-                            onToggleIncludeErased = { includeErased = it },
-                            onReadDtcs = { readDtcsAction() },
-                            onClearDtcs = { clearDtcsConfirmed() },
-                            onShowDemo = {
-                                dtcStored = listOf("P0171")
-                                dtcPending = listOf("P0300")
-                                dtcStatus = "Показаны демонстрационные коды ошибок."
-                            },
-                            onGoToDiag = { currentTab = MainTab.DIAG }
-                        )
-                    }
-
-                    MainTab.MORE -> Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 14.dp, vertical = 12.dp)
-                    ) {
-                        MoreTab(
-                            deviceId = appDeviceId,
-                            lastRawLog = lastRawLog,
-                            walletBalance = walletState.balance,
-                            isVip = walletState.isVip,
-                            historyCount = historyRecords.size,
-                            testerMode = testerMode,
-                            onToggleTesterMode = {
-                                val next = !testerMode
-                                testerMode = next
-                                prefs.edit().putBoolean(KEY_TESTER_MODE, next).apply()
-                            },
-                            onOpenWallet = { subScreen = SubScreen.WALLET; refreshWalletBg() },
-                            onOpenHistory = { openedHistorySessionId = null; subScreen = SubScreen.HISTORY }
-                        )
+                        MainTab.MORE -> Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                        ) {
+                            MoreTab(
+                                deviceId = appDeviceId,
+                                lastRawLog = lastRawLog,
+                                walletBalance = walletState.balance,
+                                isVip = walletState.isVip,
+                                historyCount = historyRecords.size,
+                                testerMode = testerMode,
+                                onToggleTesterMode = {
+                                    val next = !testerMode
+                                    testerMode = next
+                                    prefs.edit().putBoolean(KEY_TESTER_MODE, next).apply()
+                                },
+                                onOpenWallet = { subScreen = SubScreen.WALLET; refreshWalletBg() },
+                                onOpenHistory = { openedHistorySessionId = null; subScreen = SubScreen.HISTORY }
+                            )
+                        }
                     }
                 }
             }
+        }
+
+        if (isTourActive && tourTargetTab != null) {
+            TourTooltipOverlay(
+                step = onboardingStep,
+                targetTab = tourTargetTab,
+                bottomOffset = navBarHeightDp,
+                onNext = {
+                    if (onboardingStep >= 3) finishOnboarding()
+                    else onboardingStep += 1
+                },
+                onSkip = { finishOnboarding() }
+            )
         }
     }
 
@@ -2010,5 +1981,155 @@ private fun RemDocApp(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun CompactChip(
+    text: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        color = if (selected) RemDocColors.SoftBlue else RemDocColors.Card,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, if (selected) RemDocColors.Primary else RemDocColors.Border),
+        modifier = Modifier
+            .heightIn(min = 38.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Box(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = text,
+                color = if (selected) RemDocColors.DeepBlue else RemDocColors.Ink,
+                fontSize = 12.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
+}
+
+@Composable
+private fun TourTooltipOverlay(
+    step: Int,
+    targetTab: MainTab,
+    bottomOffset: androidx.compose.ui.unit.Dp,
+    onNext: () -> Unit,
+    onSkip: () -> Unit
+) {
+    val title = when (step) {
+        1 -> "Ошибки"
+        2 -> "Датчики"
+        else -> "Разбор"
+    }
+    val body = when (step) {
+        1 -> "Здесь можно бесплатно прочитать и сбросить коды ошибок."
+        2 -> "Здесь можно бесплатно смотреть показания датчиков в реальном времени."
+        else -> "А здесь — глубокая диагностика двигателя по шагам."
+    }
+    val interactionSource = remember { MutableInteractionSource() }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(bottom = bottomOffset)
+            .background(Color.Black.copy(alpha = 0.55f))
+            .clickable(interactionSource = interactionSource, indication = null) { },
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Surface(
+                color = Color.White,
+                shape = CardRadius,
+                shadowElevation = 10.dp,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = title,
+                            color = RemDocColors.DeepBlue,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "$step / 3",
+                            color = RemDocColors.Muted,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                    Text(
+                        text = body,
+                        color = RemDocColors.Ink,
+                        fontSize = 13.5.sp,
+                        lineHeight = 19.sp
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(
+                            onClick = onSkip,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+                        ) {
+                            Text("Пропустить", color = RemDocColors.Muted, fontSize = 12.5.sp)
+                        }
+                        Button(
+                            onClick = onNext,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = RemDocColors.Primary,
+                                contentColor = Color.White
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = if (step >= 3) "Понятно" else "Далее",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+            Row(modifier = Modifier.fillMaxWidth()) {
+                MainTab.entries.forEach { tab ->
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (tab == targetTab) {
+                            Canvas(modifier = Modifier.size(width = 18.dp, height = 10.dp)) {
+                                val path = Path().apply {
+                                    moveTo(0f, 0f)
+                                    lineTo(size.width, 0f)
+                                    lineTo(size.width / 2f, size.height)
+                                    close()
+                                }
+                                drawPath(path = path, color = Color.White)
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
