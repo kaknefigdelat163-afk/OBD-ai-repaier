@@ -26,6 +26,7 @@ import java.util.Locale
 
 internal const val PREFS_NAME = "remdoc_prefs"
 internal const val KEY_HIDE_WELCOME = "hide_welcome"
+internal const val KEY_ONBOARDING_DONE = "onboarding_done"
 internal const val KEY_LAST_BT_ADDR = "last_bt_addr"
 internal const val KEY_CAR_INFO = "car_info"
 internal const val KEY_CAR_YEAR = "car_year"
