@@ -29,6 +29,7 @@ internal const val KEY_HIDE_WELCOME = "hide_welcome"
 internal const val KEY_ONBOARDING_DONE = "onboarding_done"
 internal const val KEY_LAST_BT_ADDR = "last_bt_addr"
 internal const val KEY_CAR_INFO = "car_info"
+internal const val KEY_CAR_ENGINE = "car_engine"
 internal const val KEY_CAR_YEAR = "car_year"
 internal const val KEY_FUEL_TYPE = "fuel_type"
 internal const val KEY_SYMPTOM = "symptom"
@@ -217,13 +218,13 @@ internal fun normalizeFuelForEngine(fuelUi: String): String = when (fuelUi) {
     else -> ""
 }
 
-internal fun buildCarLabel(carInfo: String, carYear: String): String {
-    val c = carInfo.trim()
+internal fun buildCarLabel(carInfo: String, carYear: String, carEngine: String = ""): String {
+    val base = listOf(carInfo.trim(), carEngine.trim()).filter { it.isNotEmpty() }.joinToString(" ")
     val y = carYear.filter { it.isDigit() }.take(4)
     return when {
-        c.isEmpty() -> y
-        y.isEmpty() || c.contains(y) -> c
-        else -> "$c $y"
+        base.isEmpty() -> y
+        y.isEmpty() || base.contains(y) -> base
+        else -> "$base $y"
     }
 }
 
@@ -231,7 +232,7 @@ internal fun validateCarAndFuel(carInfo: String, carYear: String, selectedFuel: 
     val cleanCar = carInfo.trim()
     val cleanYear = carYear.filter { it.isDigit() }.take(4)
     if (cleanCar.isEmpty()) {
-        return CarValidation(blockingError = "Укажите марку, модель и двигатель (например, Kia Rio 1.6).")
+        return CarValidation(blockingError = "Укажите марку и модель автомобиля (например, Kia Rio).")
     }
     val withoutYears = Regex("""\b(199\d|20[0-2]\d|2030)\b""").replace(cleanCar, " ")
     val onlyDigits = Regex("""^[\d\s.,\-_/]+$""").matches(withoutYears.trim())
