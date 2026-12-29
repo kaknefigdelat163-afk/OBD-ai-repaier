@@ -23,9 +23,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -55,8 +57,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -74,14 +74,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -90,6 +94,7 @@ import androidx.lifecycle.LifecycleOwner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -186,6 +191,7 @@ private fun RemDocApp(
     var symptom by remember { mutableStateOf(prefs.getString(KEY_SYMPTOM, "") ?: "") }
     var selectedTags by remember { mutableStateOf(setOf<String>()) }
     var noStartMode by remember { mutableStateOf(false) }
+    var engineRunningConfirmed by remember { mutableStateOf(false) }
 
     var sessionId by remember {
         mutableStateOf(
@@ -199,6 +205,7 @@ private fun RemDocApp(
     var historyJson by remember { mutableStateOf(loadJsonArrayOrEmpty(prefs.getString(KEY_ACTIVE_HISTORY_JSON, null))) }
     var lastSnapJson by remember { mutableStateOf(loadJsonObjectOrNull(prefs.getString(KEY_ACTIVE_LAST_SNAP_JSON, null))) }
     var step1Expanded by remember { mutableStateOf(steps.isEmpty()) }
+    var diagViewportRootY by remember { mutableFloatStateOf(0f) }
     var latestStepY by remember { mutableFloatStateOf(0f) }
     var draftCardY by remember { mutableFloatStateOf(0f) }
     var scrollToDraftTrigger by remember { mutableIntStateOf(0) }
@@ -561,11 +568,15 @@ private fun RemDocApp(
                 val ecuFuel = snap.optString("ecu_detected_fuel", "")
                 if (ecuFuel.isNotBlank() && !fuelLocked) fuelAutoDetected = ecuFuel
                 val maxRpm = extractMaxRpmFromSnapshot(snap)
-                if (!noStartMode && maxRpm != null && maxRpm < 50.0) {
+                if (maxRpm != null && maxRpm > 500.0) {
+                    engineRunningConfirmed = true
+                    noStartMode = false
+                } else if (!noStartMode && maxRpm != null && maxRpm < 50.0) {
+                    engineRunningConfirmed = false
                     if (engineFuel == "Гибрид") {
                         softBanner = "Для проверки ДВС на гибриде нажмите педаль газа на стоянке, чтобы запустился бензиновый мотор."
                     } else {
-                        errorBanner = "Двигатель не заведён (0 об/мин). Заведите мотор для записи параметров на холостом ходу или включите переключатель «Автомобиль не заводится» выше."
+                        errorBanner = "Двигатель не заведён (0 об/мин). Заведите мотор или выберите «Нет» в вопросе «Автомобиль заводится?»."
                         return@launch
                     }
                 }
@@ -644,6 +655,11 @@ private fun RemDocApp(
                     }
                 }
                 lastRawLog = engine.lastLog
+                val maxRpm = extractMaxRpmFromSnapshot(snap)
+                if (maxRpm != null && maxRpm > 500.0) {
+                    engineRunningConfirmed = true
+                    noStartMode = false
+                }
                 appendDtcsToSnapshot(snap, dtcStored, dtcPending, erasedArchive, includeErased)
                 extractVinFromSnapshot(snap).takeIf { it.isNotBlank() }?.let { sessionVin = it }
                 persistDraft(mergeCompositeSnapshots(savedDraftJson, snap, stepNote))
@@ -696,6 +712,12 @@ private fun RemDocApp(
                             liveRows = table.rows
                             if (!table.detectedFuel.isNullOrBlank() && !fuelLocked) {
                                 fuelAutoDetected = table.detectedFuel
+                            }
+                            val rpmVal = table.rows.firstOrNull { it.pid == "rpm" }
+                                ?.value?.replace(",", ".")?.toDoubleOrNull()
+                            if (rpmVal != null && rpmVal > 500.0) {
+                                engineRunningConfirmed = true
+                                noStartMode = false
                             }
                             liveStatus = "Обновление в реальном времени (${table.rows.size} парам.)"
                         }
@@ -797,6 +819,7 @@ private fun RemDocApp(
         symptom = ""
         selectedTags = emptySet()
         noStartMode = false
+        engineRunningConfirmed = false
         dtcStored = emptyList()
         dtcPending = emptyList()
         includeErased = false
@@ -883,12 +906,16 @@ private fun RemDocApp(
     }
     LaunchedEffect(scrollToDraftTrigger) {
         if (scrollToDraftTrigger > 0 && draftCardY > 0f) {
-            diagScrollState.animateScrollTo(draftCardY.toInt().coerceAtLeast(0))
+            delay(140L)
+            val target = (diagScrollState.value + (draftCardY - diagViewportRootY) - 16f).toInt().coerceAtLeast(0)
+            diagScrollState.animateScrollTo(target)
         }
     }
     LaunchedEffect(scrollToStepTrigger) {
-        if (scrollToStepTrigger > 0 && latestStepY > 0f) {
-            diagScrollState.animateScrollTo(latestStepY.toInt().coerceAtLeast(0))
+        if (scrollToStepTrigger > 0 && steps.isNotEmpty()) {
+            delay(340L)
+            val target = (diagScrollState.value + (latestStepY - diagViewportRootY) - 16f).toInt().coerceAtLeast(0)
+            diagScrollState.animateScrollTo(target)
         }
     }
 
@@ -1068,20 +1095,27 @@ private fun RemDocApp(
     ) { innerPadding ->
         Box(modifier = Modifier.fillMaxSize().padding(innerPadding).imePadding()) {
             when (subScreen) {
-                SubScreen.WALLET -> WalletScreen(
-                    deviceId = appDeviceId,
-                    wallet = walletState,
-                    savedSessionIds = historyRecords.map { it.sessionId }.toSet(),
-                    onOpenSavedSession = { sid ->
-                        openedHistorySessionId = sid
-                        subScreen = SubScreen.HISTORY
-                    },
-                    onWalletUpdated = { updated ->
-                        walletState = updated
-                        persistWalletCache(updated)
-                    },
-                    onBack = { subScreen = SubScreen.NONE }
-                )
+                SubScreen.WALLET -> Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                ) {
+                    WalletScreen(
+                        deviceId = appDeviceId,
+                        wallet = walletState,
+                        savedSessionIds = historyRecords.map { it.sessionId }.toSet(),
+                        onOpenSavedSession = { sid ->
+                            openedHistorySessionId = sid
+                            subScreen = SubScreen.HISTORY
+                        },
+                        onWalletUpdated = { updated ->
+                            walletState = updated
+                            persistWalletCache(updated)
+                        },
+                        onBack = { subScreen = SubScreen.NONE }
+                    )
+                }
 
                 SubScreen.HISTORY -> Column(
                     modifier = Modifier
@@ -1107,37 +1141,86 @@ private fun RemDocApp(
                     MainTab.DIAG -> Column(
                         modifier = Modifier
                             .fillMaxSize()
+                            .onGloballyPositioned { diagViewportRootY = it.positionInRoot().y }
                             .verticalScroll(diagScrollState)
                             .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Card(
-                            colors = remDocCardColors(),
+                        Surface(
+                            color = RemDocColors.TintBlue,
                             shape = CardRadius,
-                            border = BorderStroke(1.dp, RemDocColors.Border)
+                            border = BorderStroke(1.dp, RemDocColors.SoftBlue),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Column(modifier = Modifier.padding(14.dp)) {
-                                Text(
-                                    "Глубокая диагностика двигателя в разных режимах",
-                                    color = RemDocColors.Ink,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text("• Сопоставляет датчики, поведение авто и историю ремонтов", color = RemDocColors.Muted, fontSize = 13.sp)
-                                Text("• Назначает доп. замеры под нагрузкой и на нужных оборотах", color = RemDocColors.Muted, fontSize = 13.sp)
-                                Text("• Называет вероятные причины и даёт план проверки по шагам", color = RemDocColors.Muted, fontSize = 13.sp)
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = "Как пользоваться программой ›",
-                                    color = RemDocColors.Primary,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    modifier = Modifier
-                                        .heightIn(min = 44.dp)
-                                        .clickable { showWelcome = true }
-                                        .padding(vertical = 10.dp)
-                                )
+                            Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                                Box(modifier = Modifier.width(4.dp).fillMaxHeight().background(RemDocColors.Primary))
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Surface(color = RemDocColors.SoftBlue, shape = RoundedCornerShape(8.dp)) {
+                                            Icon(
+                                                painter = painterResource(R.drawable.ic_nav_diag),
+                                                contentDescription = null,
+                                                tint = RemDocColors.Primary,
+                                                modifier = Modifier.padding(5.dp).size(16.dp)
+                                            )
+                                        }
+                                        Text(
+                                            text = "Возможности приложения:",
+                                            color = RemDocColors.DeepBlue,
+                                            fontSize = 14.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    Text(
+                                        text = buildAnnotatedString {
+                                            append("Приложение проанализирует автомобиль ")
+                                            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = RemDocColors.DeepBlue)) {
+                                                append("в разных режимах")
+                                            }
+                                            append(" и подробно опишет ")
+                                            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = RemDocColors.DeepBlue)) {
+                                                append("возможные неисправности")
+                                            }
+                                            append(".")
+                                        },
+                                        color = RemDocColors.Ink,
+                                        fontSize = 13.5.sp,
+                                        lineHeight = 19.sp
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { showWelcome = true }
+                                            .heightIn(min = 44.dp),
+                                        contentAlignment = Alignment.CenterStart
+                                    ) {
+                                        Text(
+                                            text = buildAnnotatedString {
+                                                append("(Для глубокого анализа следуйте ")
+                                                withStyle(
+                                                    SpanStyle(
+                                                        color = RemDocColors.Primary,
+                                                        fontWeight = FontWeight.Bold,
+                                                        textDecoration = TextDecoration.Underline
+                                                    )
+                                                ) {
+                                                    append("ИНСТРУКЦИИ")
+                                                }
+                                                append(")")
+                                            },
+                                            color = RemDocColors.Muted,
+                                            fontSize = 13.sp,
+                                            lineHeight = 18.sp
+                                        )
+                                    }
+                                }
                             }
                         }
 
@@ -1265,26 +1348,41 @@ private fun RemDocApp(
                                             }
                                         }
 
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text("Автомобиль не заводится", color = RemDocColors.Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                                                Text("Замер прокрутки стартером и напряжения", color = RemDocColors.Muted, fontSize = 12.sp)
+                                        AnimatedVisibility(visible = !engineRunningConfirmed) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text(
+                                                    text = "Автомобиль заводится?",
+                                                    color = RemDocColors.Ink,
+                                                    fontSize = 14.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                                )
+                                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    FilterChip(
+                                                        selected = !noStartMode,
+                                                        onClick = { noStartMode = false },
+                                                        label = { Text("Да", fontSize = 13.sp, maxLines = 1, softWrap = false) },
+                                                        colors = remDocChipColors()
+                                                    )
+                                                    FilterChip(
+                                                        selected = noStartMode,
+                                                        onClick = { noStartMode = true },
+                                                        label = { Text("Нет", fontSize = 13.sp, maxLines = 1, softWrap = false) },
+                                                        colors = remDocChipColors()
+                                                    )
+                                                }
                                             }
-                                            Switch(
-                                                checked = noStartMode,
-                                                onCheckedChange = { noStartMode = it },
-                                                colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = RemDocColors.Primary)
-                                            )
                                         }
 
                                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                                 Column(modifier = Modifier.weight(1f)) {
-                                                    Text("Поведение автомобиля", color = RemDocColors.Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                                                    Text("В свободной форме, своими словами и без стеснения — как другу в гараже", color = RemDocColors.Muted, fontSize = 11.sp)
+                                                    Text("Описание проблемы", color = RemDocColors.Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                                    Text("Своими словами подробно опишите проблему", color = RemDocColors.Muted, fontSize = 12.sp)
                                                 }
                                                 Spacer(modifier = Modifier.width(8.dp))
                                                 VoiceMicButton(controller = voiceController, enabled = !anyBusy, modifier = Modifier.size(44.dp))
@@ -1304,7 +1402,7 @@ private fun RemDocApp(
                                                     symptom = it
                                                     prefs.edit().putString(KEY_SYMPTOM, it).apply()
                                                 },
-                                                placeholder = { Text("Что происходит, когда началось и что уже проверяли или меняли") },
+                                                placeholder = { Text("Что происходит, когда началось и что уже меняли или проверяли") },
                                                 minLines = 3,
                                                 maxLines = 6,
                                                 colors = remDocFieldColors(),
@@ -1403,7 +1501,7 @@ private fun RemDocApp(
                                         }
 
                                         Text(
-                                            text = "Запись датчиков бесплатна. Списание (49 ₽ или 1 бесплатный разбор) произойдёт только после успешного ответа диагноста.",
+                                            text = "Запись бесплатна. 49 ₽ спишутся только после готового ответа.",
                                             color = RemDocColors.Muted,
                                             fontSize = 12.sp
                                         )
@@ -1418,7 +1516,7 @@ private fun RemDocApp(
                                 colors = remDocCardColors(),
                                 shape = CardRadius,
                                 border = BorderStroke(1.dp, RemDocColors.Primary.copy(alpha = 0.5f)),
-                                modifier = Modifier.onGloballyPositioned { draftCardY = it.positionInParent().y }
+                                modifier = Modifier.onGloballyPositioned { draftCardY = it.positionInRoot().y }
                             ) {
                                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text("Черновик замера готов", color = RemDocColors.DeepBlue, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
