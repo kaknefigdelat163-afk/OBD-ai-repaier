@@ -1,6 +1,5 @@
 package ru.obdai.scanner
 
-import android.bluetooth.BluetoothDevice
 import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Color as AndroidColor
@@ -49,6 +48,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
@@ -89,6 +90,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -171,20 +173,10 @@ private fun RemDocApp(
     var navBarHeightDp by remember { mutableStateOf(80.dp) }
     var showConnectHelp by remember { mutableStateOf(false) }
     var showDevicePicker by remember { mutableStateOf(false) }
-    var showAllBtDevices by remember { mutableStateOf(false) }
     var showResetConfirm by remember { mutableStateOf(false) }
 
     var btEnabled by remember { mutableStateOf(Elm327Engine.isBluetoothEnabled(context)) }
-    var pairedDevices by remember { mutableStateOf(loadPairedDevices(context, showAll = false)) }
-    var selectedDevice by remember {
-        val lastAddr = prefs.getString(KEY_LAST_BT_ADDR, null)
-        val initial = if (!lastAddr.isNullOrBlank()) {
-            loadPairedDevices(context, showAll = true).firstOrNull { it.address == lastAddr }
-        } else {
-            null
-        }
-        mutableStateOf(initial)
-    }
+    var selectedAdapter by remember { mutableStateOf(loadSavedAdapter(prefs, context)) }
     var activeEngine by remember { mutableStateOf<Elm327Engine?>(null) }
     var activeWorkJob by remember { mutableStateOf<Job?>(null) }
     var activeLiveJob by remember { mutableStateOf<Job?>(null) }
@@ -197,7 +189,7 @@ private fun RemDocApp(
     var fuelType by remember { mutableStateOf(savedFuel) }
     var fuelLocked by remember { mutableStateOf(savedFuel != "Авто") }
     var fuelAutoDetected by remember { mutableStateOf(detectFuelFromCarText("$carInfo $carEngine")) }
-    var fuelExpanded by remember { mutableStateOf(savedFuel == "Газ / ГБО" || savedFuel == "Гибрид") }
+    var fuelMenuExpanded by remember { mutableStateOf(false) }
     var symptom by remember { mutableStateOf(prefs.getString(KEY_SYMPTOM, "") ?: "") }
     var selectedTags by remember { mutableStateOf(setOf<String>()) }
     var tagsExpanded by remember { mutableStateOf(false) }
@@ -262,6 +254,8 @@ private fun RemDocApp(
     var softBanner by remember { mutableStateOf("") }
     val anyBusy = busyScan || busyAnalyze
 
+    val hasAdapter = selectedAdapter != null && (selectedAdapter?.type == ElmAdapterType.WIFI || btEnabled)
+
     val voiceController = rememberContinuousVoice { spoken ->
         val chunk = spoken.trim()
         if (chunk.isNotEmpty()) {
@@ -273,9 +267,7 @@ private fun RemDocApp(
     LaunchedEffect(busyScan, scanSecondsLeft) {
         if (busyScan && scanSecondsLeft > 0) {
             delay(1000L)
-            if (busyScan && scanSecondsLeft > 0) {
-                scanSecondsLeft -= 1
-            }
+            if (busyScan && scanSecondsLeft > 0) scanSecondsLeft -= 1
         }
     }
 
@@ -285,11 +277,8 @@ private fun RemDocApp(
 
     DisposableEffect(busyScan, liveStreaming) {
         val window = (context as? ComponentActivity)?.window
-        if (busyScan || liveStreaming) {
-            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        } else {
-            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        }
+        if (busyScan || liveStreaming) window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }
 
@@ -326,12 +315,9 @@ private fun RemDocApp(
 
     fun clearActiveJobPrefs() {
         prefs.edit()
-            .remove(KEY_ACTIVE_JOB_ID)
-            .remove(KEY_ACTIVE_JOB_LABEL)
-            .remove(KEY_ACTIVE_JOB_SID)
-            .remove(KEY_ACTIVE_JOB_CAR)
-            .remove(KEY_ACTIVE_JOB_VIN)
-            .remove(KEY_ACTIVE_JOB_PROB)
+            .remove(KEY_ACTIVE_JOB_ID).remove(KEY_ACTIVE_JOB_LABEL)
+            .remove(KEY_ACTIVE_JOB_SID).remove(KEY_ACTIVE_JOB_CAR)
+            .remove(KEY_ACTIVE_JOB_VIN).remove(KEY_ACTIVE_JOB_PROB)
             .apply()
     }
 
@@ -345,14 +331,6 @@ private fun RemDocApp(
 
     fun refreshBluetoothState() {
         btEnabled = Elm327Engine.isBluetoothEnabled(context)
-        val list = loadPairedDevices(context, showAll = showAllBtDevices)
-        pairedDevices = list
-        val lastAddr = prefs.getString(KEY_LAST_BT_ADDR, null)
-        if (selectedDevice == null && !lastAddr.isNullOrBlank()) {
-            selectedDevice = loadPairedDevices(context, showAll = true).firstOrNull { it.address == lastAddr }
-        } else if (selectedDevice != null && list.none { it.address == selectedDevice?.address }) {
-            selectedDevice = loadPairedDevices(context, showAll = true).firstOrNull { it.address == selectedDevice?.address }
-        }
     }
 
     fun stopLiveStream() {
@@ -376,7 +354,7 @@ private fun RemDocApp(
     fun reportObdIncidentBg(stage: String, err: Throwable, log: String) {
         if (isCancellationError(err)) return
         val carLabel = buildCarLabel(carInfo, carYear, carEngine)
-        val adapterName = safeDeviceName(context, selectedDevice)
+        val adapterName = selectedAdapter?.let { "${it.badgeLabel()} ${it.displayLabel()}" }.orEmpty()
         val msg = err.message ?: err.javaClass.simpleName
         scope.launch(Dispatchers.IO) {
             runCatching { AiClient.reportAutoIncident(appDeviceId, carLabel, adapterName, stage, msg, log) }
@@ -394,6 +372,13 @@ private fun RemDocApp(
         }
     }
 
+    fun wifiNetworkHint(): String =
+        if (selectedAdapter?.type == ElmAdapterType.WIFI) {
+            " Если вы подключены к Wi-Fi адаптера, отключитесь от его сети, чтобы телефон вышел в интернет."
+        } else {
+            ""
+        }
+
     fun handleAnalysisSuccess(res: DiagResult, label: String, sid: String, car: String, vin: String, prob: String) {
         val updatedSteps = steps + SessionStep(steps.size + 1, label, res)
         steps = updatedSteps
@@ -404,7 +389,6 @@ private fun RemDocApp(
         persistActiveSession()
         clearActiveJobPrefs()
         saveOrUpdateHistoryRecord(sid, car, vin, prob, updatedSteps)
-
         val newBal = res.balanceAfter
         if (newBal != null || res.isVip != walletState.isVip) {
             val prevBal = walletState.balance
@@ -415,7 +399,6 @@ private fun RemDocApp(
         refreshWalletBg()
         scrollToStepTrigger += 1
     }
-
     fun resumePendingJobIfAny() {
         val jobId = prefs.getString(KEY_ACTIVE_JOB_ID, null)?.trim().orEmpty()
         if (jobId.isEmpty() || busyAnalyze) return
@@ -439,7 +422,7 @@ private fun RemDocApp(
                 subScreen = SubScreen.WALLET
             } catch (e: Throwable) {
                 clearActiveJobPrefs()
-                errorBanner = "Не удалось восстановить ответ: ${e.message ?: "нет связи с сервером"}. Черновик сохранён."
+                errorBanner = "Не удалось восстановить ответ: ${e.message ?: "нет связи с сервером"}.${wifiNetworkHint()} Черновик сохранён."
             } finally {
                 busyAnalyze = false
             }
@@ -469,12 +452,9 @@ private fun RemDocApp(
 
         val jobId = UUID.randomUUID().toString()
         prefs.edit()
-            .putString(KEY_ACTIVE_JOB_ID, jobId)
-            .putString(KEY_ACTIVE_JOB_LABEL, stepLabel)
-            .putString(KEY_ACTIVE_JOB_SID, sessionId)
-            .putString(KEY_ACTIVE_JOB_CAR, carLabel)
-            .putString(KEY_ACTIVE_JOB_VIN, vinNow)
-            .putString(KEY_ACTIVE_JOB_PROB, combinedSymptom)
+            .putString(KEY_ACTIVE_JOB_ID, jobId).putString(KEY_ACTIVE_JOB_LABEL, stepLabel)
+            .putString(KEY_ACTIVE_JOB_SID, sessionId).putString(KEY_ACTIVE_JOB_CAR, carLabel)
+            .putString(KEY_ACTIVE_JOB_VIN, vinNow).putString(KEY_ACTIVE_JOB_PROB, combinedSymptom)
             .apply()
         busyAnalyze = true
         analyzeStatus = "Сопоставляю параметры и историю проверок…"
@@ -503,7 +483,7 @@ private fun RemDocApp(
                 }
                 if (!recovered) {
                     clearActiveJobPrefs()
-                    errorBanner = "Ошибка связи: ${e.message ?: "проверьте мобильный интернет, Wi-Fi или сетевые настройки подключения"}. Черновик сохранён."
+                    errorBanner = "Ошибка связи: ${e.message ?: "проверьте мобильный интернет, Wi-Fi или сетевые настройки подключения"}.${wifiNetworkHint()} Черновик сохранён."
                 }
             } finally {
                 busyAnalyze = false
@@ -536,7 +516,9 @@ private fun RemDocApp(
         else -> ""
     }
 
-    fun ensureBtReady(): BluetoothDevice? {
+    fun ensureAdapterReady(): ElmAdapterRef? {
+        val ref = selectedAdapter ?: run { showDevicePicker = true; return null }
+        if (ref.type == ElmAdapterType.WIFI) return ref
         if (!hasBtConnectPermission(context)) {
             errorBanner = "Разрешите доступ к Bluetooth в настройках приложения."
             return null
@@ -546,7 +528,7 @@ private fun RemDocApp(
             errorBanner = "Bluetooth на телефоне выключен. Включите Bluetooth и повторите попытку."
             return null
         }
-        return selectedDevice ?: run { showDevicePicker = true; null }
+        return ref
     }
 
     fun startPrimaryScan(durationSec: Int = 20) {
@@ -556,7 +538,7 @@ private fun RemDocApp(
         val validation = validateCarAndFuel(carInfo, carYear, fuelType)
         if (validation.blockingError != null) { errorBanner = validation.blockingError; return }
         if (validation.softWarning != null) softBanner = validation.softWarning
-        val dev = ensureBtReady() ?: return
+        val ref = ensureAdapterReady() ?: return
         stopLiveStream()
         keyboard?.hide()
         focusManager.clearFocus()
@@ -567,7 +549,14 @@ private fun RemDocApp(
         scanSecondsLeft = if (noStartMode) 10 else durationSec
         scanStatus = if (noStartMode) "Проверяю прокрутку стартером…" else "Записываю датчики…"
         activeWorkJob = scope.launch {
-            val engine = Elm327Engine(dev)
+            val engine = try {
+                Elm327Engine.create(context, ref)
+            } catch (e: Throwable) {
+                errorBanner = friendlyObdError(e)
+                busyScan = false
+                scanSecondsLeft = 0
+                return@launch
+            }
             activeEngine = engine
             try {
                 val snap: JSONObject
@@ -597,9 +586,7 @@ private fun RemDocApp(
                 val ecuFuel = snap.optString("ecu_detected_fuel", "")
                 if (ecuFuel.isNotBlank() && !fuelLocked) fuelAutoDetected = ecuFuel
                 val maxRpm = extractMaxRpmFromSnapshot(snap)
-                if (!noStartMode && maxRpm != null && maxRpm > 500.0) {
-                    engineRunningDetected = true
-                }
+                if (!noStartMode && maxRpm != null && maxRpm > 500.0) engineRunningDetected = true
                 if (!noStartMode && maxRpm != null && maxRpm < 50.0) {
                     engineRunningDetected = false
                     if (engineFuel == "Гибрид") {
@@ -627,31 +614,22 @@ private fun RemDocApp(
             } catch (e: Throwable) {
                 lastRawLog = engine.lastLog
                 errorBanner = friendlyObdError(e)
-                if (btEnabled) reportObdIncidentBg("primary_scan", e, engine.lastLog)
+                if (ref.type == ElmAdapterType.WIFI || btEnabled) reportObdIncidentBg("primary_scan", e, engine.lastLog)
             } finally {
-                activeEngine = null
-                activeWorkJob = null
-                busyScan = false
-                scanSecondsLeft = 0
+                activeEngine = null; activeWorkJob = null; busyScan = false; scanSecondsLeft = 0
             }
         }
     }
 
     fun startNextStepScan(ns: NextStepSpec, questions: List<String>, note: String) {
         if (anyBusy) return
-        val dev = ensureBtReady() ?: return
-        stopLiveStream()
-        keyboard?.hide()
-        focusManager.clearFocus()
-        errorBanner = ""
-        softBanner = ""
+        val ref = ensureAdapterReady() ?: return
+        stopLiveStream(); keyboard?.hide(); focusManager.clearFocus()
+        errorBanner = ""; softBanner = ""
         if (note.isNotBlank()) {
-            val formatted = if (questions.isNotEmpty()) {
+            pendingCaptureNote = if (questions.isNotEmpty()) {
                 "Вопросы: ${questions.joinToString("; ")}\nКомментарий владельца: $note"
-            } else {
-                note
-            }
-            pendingCaptureNote = formatted
+            } else note
         }
         val dur = ns.durationSec.coerceIn(5, 60)
         val pids = ns.pids
@@ -659,11 +637,15 @@ private fun RemDocApp(
         val carLabel = buildCarLabel(carInfo, carYear, carEngine)
         val engineFuel = effectiveFuelForEngine
         val stepNote = note.ifBlank { "Доп. замер ($dur сек)" }
-        busyScan = true
-        scanSecondsLeft = dur
-        scanStatus = "Идёт доп. замер…"
+        busyScan = true; scanSecondsLeft = dur; scanStatus = "Идёт доп. замер…"
         activeWorkJob = scope.launch {
-            val engine = Elm327Engine(dev)
+            val engine = try {
+                Elm327Engine.create(context, ref)
+            } catch (e: Throwable) {
+                errorBanner = friendlyObdError(e)
+                busyScan = false; scanSecondsLeft = 0
+                return@launch
+            }
             activeEngine = engine
             try {
                 val snap: JSONObject = withContext(Dispatchers.IO) {
@@ -689,10 +671,7 @@ private fun RemDocApp(
                 }
                 lastRawLog = engine.lastLog
                 extractMaxRpmFromSnapshot(snap)?.let { rpm ->
-                    if (rpm > 500.0) {
-                        engineRunningDetected = true
-                        noStartMode = false
-                    }
+                    if (rpm > 500.0) { engineRunningDetected = true; noStartMode = false }
                 }
                 appendDtcsToSnapshot(snap, dtcStored, dtcPending, erasedArchive, includeErased)
                 extractVinFromSnapshot(snap).takeIf { it.isNotBlank() }?.let { sessionVin = it }
@@ -706,12 +685,9 @@ private fun RemDocApp(
             } catch (e: Throwable) {
                 lastRawLog = engine.lastLog
                 errorBanner = friendlyObdError(e)
-                if (btEnabled) reportObdIncidentBg("next_step_scan", e, engine.lastLog)
+                if (ref.type == ElmAdapterType.WIFI || btEnabled) reportObdIncidentBg("next_step_scan", e, engine.lastLog)
             } finally {
-                activeEngine = null
-                activeWorkJob = null
-                busyScan = false
-                scanSecondsLeft = 0
+                activeEngine = null; activeWorkJob = null; busyScan = false; scanSecondsLeft = 0
             }
         }
     }
@@ -721,23 +697,23 @@ private fun RemDocApp(
         errorBanner = ""
         if (note.isNotBlank()) pendingCaptureNote = note
         val demo = buildDemoSnapshot(buildCarLabel(carInfo, carYear, carEngine).ifBlank { "Демо-автомобиль 2.0" }, durationSec)
-        val merged = mergeCompositeSnapshots(savedDraftJson, demo, note.ifBlank { "Демонстрационный замер" })
-        persistDraft(merged)
+        persistDraft(mergeCompositeSnapshots(savedDraftJson, demo, note.ifBlank { "Демонстрационный замер" }))
         scanStatus = "Сформирован демонстрационный черновик."
         scrollToDraftTrigger += 1
     }
+
     fun toggleLiveStream() {
-        if (liveStreaming) {
-            stopLiveStream()
-            liveStatus = "Поток остановлен."
-            return
-        }
-        val dev = ensureBtReady() ?: run { liveStatus = errorBanner.ifBlank { "Выберите адаптер." }; return }
+        if (liveStreaming) { stopLiveStream(); liveStatus = "Поток остановлен."; return }
+        val ref = ensureAdapterReady() ?: run { liveStatus = errorBanner.ifBlank { "Выберите адаптер." }; return }
         if (busyScan) return
-        liveStreaming = true
-        liveStatus = "Подключаюсь к датчикам…"
+        liveStreaming = true; liveStatus = "Подключаюсь к датчикам…"
         activeLiveJob = scope.launch {
-            val engine = Elm327Engine(dev)
+            val engine = try {
+                Elm327Engine.create(context, ref)
+            } catch (e: Throwable) {
+                liveStatus = friendlyObdError(e); liveStreaming = false
+                return@launch
+            }
             activeEngine = engine
             try {
                 withContext(Dispatchers.IO) {
@@ -745,13 +721,8 @@ private fun RemDocApp(
                         scope.launch(Dispatchers.Main) {
                             liveRows = table.rows
                             val rpmVal = table.rows.firstOrNull { it.pid == "rpm" }?.value?.replace(",", ".")?.toDoubleOrNull()
-                            if (rpmVal != null && rpmVal > 500.0) {
-                                engineRunningDetected = true
-                                noStartMode = false
-                            }
-                            if (!table.detectedFuel.isNullOrBlank() && !fuelLocked) {
-                                fuelAutoDetected = table.detectedFuel
-                            }
+                            if (rpmVal != null && rpmVal > 500.0) { engineRunningDetected = true; noStartMode = false }
+                            if (!table.detectedFuel.isNullOrBlank() && !fuelLocked) fuelAutoDetected = table.detectedFuel
                             liveStatus = "Обновление в реальном времени (${table.rows.size} парам.)"
                         }
                     }
@@ -761,144 +732,91 @@ private fun RemDocApp(
             } catch (e: Throwable) {
                 lastRawLog = engine.lastLog
                 liveStatus = friendlyObdError(e)
-                if (btEnabled) reportObdIncidentBg("live_stream", e, engine.lastLog)
+                if (ref.type == ElmAdapterType.WIFI || btEnabled) reportObdIncidentBg("live_stream", e, engine.lastLog)
             } finally {
-                activeEngine = null
-                activeLiveJob = null
-                liveStreaming = false
+                activeEngine = null; activeLiveJob = null; liveStreaming = false
             }
         }
     }
 
     fun readDtcsAction() {
         if (anyBusy) return
-        val dev = ensureBtReady() ?: run { dtcStatus = errorBanner.ifBlank { "Выберите адаптер." }; return }
-        stopLiveStream()
-        busyScan = true
-        scanSecondsLeft = 0
-        dtcStatus = "Читаю коды ошибок из ЭБУ…"
+        val ref = ensureAdapterReady() ?: run { dtcStatus = errorBanner.ifBlank { "Выберите адаптер." }; return }
+        stopLiveStream(); busyScan = true; scanSecondsLeft = 0; dtcStatus = "Читаю коды ошибок из ЭБУ…"
         activeWorkJob = scope.launch {
-            val engine = Elm327Engine(dev)
+            val engine = try {
+                Elm327Engine.create(context, ref)
+            } catch (e: Throwable) {
+                dtcStatus = friendlyObdError(e); busyScan = false
+                return@launch
+            }
             activeEngine = engine
             try {
                 val (st, pd) = withContext(Dispatchers.IO) { engine.readDtcLists() }
-                lastRawLog = engine.lastLog
-                dtcStored = st
-                dtcPending = pd
-                dtcStatus = if (st.isEmpty() && pd.isEmpty()) {
-                    "Активных и ожидающих ошибок не обнаружено."
-                } else {
-                    "Найдено: активных — ${st.size}, ожидающих — ${pd.size}."
-                }
+                lastRawLog = engine.lastLog; dtcStored = st; dtcPending = pd
+                dtcStatus = if (st.isEmpty() && pd.isEmpty()) "Активных и ожидающих ошибок не обнаружено."
+                else "Найдено: активных — ${st.size}, ожидающих — ${pd.size}."
             } catch (_: CancellationException) {
                 dtcStatus = "Чтение отменено."
             } catch (e: Throwable) {
-                lastRawLog = engine.lastLog
-                dtcStatus = friendlyObdError(e)
-                if (btEnabled) reportObdIncidentBg("read_dtc", e, engine.lastLog)
-            } finally {
-                activeEngine = null
-                activeWorkJob = null
-                busyScan = false
-            }
+                lastRawLog = engine.lastLog; dtcStatus = friendlyObdError(e)
+                if (ref.type == ElmAdapterType.WIFI || btEnabled) reportObdIncidentBg("read_dtc", e, engine.lastLog)
+            } finally { activeEngine = null; activeWorkJob = null; busyScan = false }
         }
     }
 
     fun clearDtcsConfirmed() {
         if (anyBusy) return
-        val dev = ensureBtReady() ?: return
-        stopLiveStream()
-        busyScan = true
-        scanSecondsLeft = 0
-        dtcStatus = "Сбрасываю коды ошибок…"
+        val ref = ensureAdapterReady() ?: return
+        stopLiveStream(); busyScan = true; scanSecondsLeft = 0; dtcStatus = "Сбрасываю коды ошибок…"
         activeWorkJob = scope.launch {
-            val engine = Elm327Engine(dev)
+            val engine = try {
+                Elm327Engine.create(context, ref)
+            } catch (e: Throwable) {
+                dtcStatus = friendlyObdError(e); busyScan = false
+                return@launch
+            }
             activeEngine = engine
             try {
                 val arch = (dtcStored + dtcPending + erasedArchive).distinct()
                 withContext(Dispatchers.IO) { engine.clearDtcs() }
-                lastRawLog = engine.lastLog
-                erasedArchive = arch
+                lastRawLog = engine.lastLog; erasedArchive = arch
                 saveStringList(prefs, KEY_ERASED_DTCS, arch)
-                dtcStored = emptyList()
-                dtcPending = emptyList()
+                dtcStored = emptyList(); dtcPending = emptyList()
                 dtcStatus = "Коды сброшены. Прежние коды сохранены в локальный архив."
             } catch (_: CancellationException) {
                 dtcStatus = "Сброс отменён."
             } catch (e: Throwable) {
-                lastRawLog = engine.lastLog
-                dtcStatus = friendlyObdError(e)
-                if (btEnabled) reportObdIncidentBg("clear_dtc", e, engine.lastLog)
-            } finally {
-                activeEngine = null
-                activeWorkJob = null
-                busyScan = false
-            }
+                lastRawLog = engine.lastLog; dtcStatus = friendlyObdError(e)
+                if (ref.type == ElmAdapterType.WIFI || btEnabled) reportObdIncidentBg("clear_dtc", e, engine.lastLog)
+            } finally { activeEngine = null; activeWorkJob = null; busyScan = false }
         }
     }
 
     fun resetSessionConfirmed() {
         cancelActiveWork()
-        sessionId = UUID.randomUUID().toString()
-        sessionVin = ""
-        steps = emptyList()
-        historyJson = JSONArray()
-        lastSnapJson = null
-        persistDraft(null)
-        pendingCaptureNote = ""
-        carInfo = ""
-        carEngine = ""
-        carYear = ""
-        fuelType = "Авто"
-        fuelLocked = false
-        fuelAutoDetected = null
-        fuelExpanded = false
-        symptom = ""
-        selectedTags = emptySet()
-        tagsExpanded = false
-        noStartMode = false
-        engineRunningDetected = false
-        dtcStored = emptyList()
-        dtcPending = emptyList()
-        includeErased = false
-        step1Expanded = true
-        errorBanner = ""
-        softBanner = ""
-        scanStatus = ""
-        analyzeStatus = ""
+        sessionId = UUID.randomUUID().toString(); sessionVin = ""; steps = emptyList()
+        historyJson = JSONArray(); lastSnapJson = null; persistDraft(null); pendingCaptureNote = ""
+        carInfo = ""; carEngine = ""; carYear = ""; fuelType = "Авто"; fuelLocked = false
+        fuelAutoDetected = null; fuelMenuExpanded = false; symptom = ""; selectedTags = emptySet()
+        tagsExpanded = false; noStartMode = false; engineRunningDetected = false
+        dtcStored = emptyList(); dtcPending = emptyList(); includeErased = false
+        step1Expanded = true; errorBanner = ""; softBanner = ""; scanStatus = ""; analyzeStatus = ""
         clearActiveJobPrefs()
         prefs.edit()
-            .remove(KEY_CAR_INFO)
-            .remove(KEY_CAR_ENGINE)
-            .remove(KEY_CAR_YEAR)
-            .remove(KEY_FUEL_TYPE)
-            .remove(KEY_SYMPTOM)
-            .remove(KEY_SAVED_DRAFT_JSON)
-            .remove(KEY_ACTIVE_STEPS_JSON)
-            .remove(KEY_ACTIVE_HISTORY_JSON)
-            .remove(KEY_ACTIVE_LAST_SNAP_JSON)
-            .remove(KEY_SESSION_VIN)
-            .putString(KEY_ACTIVE_SESSION_ID, sessionId)
-            .apply()
+            .remove(KEY_CAR_INFO).remove(KEY_CAR_ENGINE).remove(KEY_CAR_YEAR)
+            .remove(KEY_FUEL_TYPE).remove(KEY_SYMPTOM).remove(KEY_SAVED_DRAFT_JSON)
+            .remove(KEY_ACTIVE_STEPS_JSON).remove(KEY_ACTIVE_HISTORY_JSON)
+            .remove(KEY_ACTIVE_LAST_SNAP_JSON).remove(KEY_SESSION_VIN)
+            .putString(KEY_ACTIVE_SESSION_ID, sessionId).apply()
         Toast.makeText(context, "Начата новая сессия.", Toast.LENGTH_SHORT).show()
     }
 
     val btPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         refreshBluetoothState()
-        if (btEnabled) showDevicePicker = true
     }
-
-    fun openAdapterPicker() {
-        if (!hasBtConnectPermission(context)) {
-            btPermLauncher.launch(requiredBtPermissions())
-            return
-        }
+    val blePermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         refreshBluetoothState()
-        if (!btEnabled) {
-            openBluetoothSettings(context)
-            return
-        }
-        showDevicePicker = true
     }
 
     LaunchedEffect(Unit) {
@@ -909,7 +827,7 @@ private fun RemDocApp(
                     AiClient.reportAutoIncident(
                         appDeviceId,
                         buildCarLabel(carInfo, carYear, carEngine),
-                        safeDeviceName(context, selectedDevice),
+                        selectedAdapter?.let { "${it.badgeLabel()} ${it.displayLabel()}" }.orEmpty(),
                         o.optString("stage", "app_crash"),
                         o.optString("error", "Crash"),
                         o.optString("log", "")
@@ -939,9 +857,7 @@ private fun RemDocApp(
     }
 
     LaunchedEffect(currentTab, subScreen) {
-        if ((currentTab != MainTab.LIVE || subScreen != SubScreen.NONE) && liveStreaming) {
-            stopLiveStream()
-        }
+        if ((currentTab != MainTab.LIVE || subScreen != SubScreen.NONE) && liveStreaming) stopLiveStream()
     }
     LaunchedEffect(scrollToDraftTrigger) {
         if (scrollToDraftTrigger > 0) {
@@ -971,11 +887,13 @@ private fun RemDocApp(
         !walletHasSpent && walletState.balance == DEFAULT_SESSION_PRICE -> "1 разбор"
         else -> "${walletState.balance} ₽"
     }
-    val connectedLabel = remember(selectedDevice, btEnabled) {
+    val connectedLabel = remember(selectedAdapter, btEnabled) {
+        val ref = selectedAdapter
         when {
+            ref == null -> "Подключи адаптер ›"
+            ref.type == ElmAdapterType.WIFI -> "Wi-Fi • ${ref.host}"
             !btEnabled -> "Bluetooth выключен"
-            selectedDevice == null -> "Подключи адаптер ›"
-            else -> safeDeviceName(context, selectedDevice)
+            else -> "${ref.displayLabel()} (${ref.badgeLabel()})"
         }
     }
     val isTourActive = onboardingStep in 1..3 && subScreen == SubScreen.NONE
@@ -985,7 +903,6 @@ private fun RemDocApp(
         3 -> MainTab.DIAG
         else -> null
     }
-
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             modifier = Modifier.fillMaxSize().background(RemDocColors.Background),
@@ -1074,7 +991,7 @@ private fun RemDocApp(
                                 .weight(1f)
                                 .heightIn(min = 44.dp)
                                 .clip(RoundedCornerShape(10.dp))
-                                .clickable { openAdapterPicker() }
+                                .clickable { showDevicePicker = true }
                                 .padding(end = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -1084,8 +1001,8 @@ private fun RemDocApp(
                                     .clip(RoundedCornerShape(4.dp))
                                     .background(
                                         when {
-                                            !btEnabled -> RemDocColors.Danger
-                                            selectedDevice != null -> RemDocColors.OkDot
+                                            selectedAdapter != null && selectedAdapter?.type != ElmAdapterType.WIFI && !btEnabled -> RemDocColors.Danger
+                                            hasAdapter -> RemDocColors.OkDot
                                             else -> RemDocColors.Warn
                                         }
                                     )
@@ -1124,11 +1041,8 @@ private fun RemDocApp(
                         .navigationBarsPadding()
                 ) {
                     MainTab.entries.forEach { tab ->
-                        val selected = if (isTourActive) {
-                            tourTargetTab == tab
-                        } else {
-                            subScreen == SubScreen.NONE && currentTab == tab
-                        }
+                        val selected = if (isTourActive) tourTargetTab == tab
+                        else subScreen == SubScreen.NONE && currentTab == tab
                         NavigationBarItem(
                             selected = selected,
                             alwaysShowLabel = true,
@@ -1227,10 +1141,7 @@ private fun RemDocApp(
                             ) {
                                 Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
                                     Box(
-                                        modifier = Modifier
-                                            .width(4.dp)
-                                            .fillMaxHeight()
-                                            .background(RemDocColors.Primary)
+                                        modifier = Modifier.width(4.dp).fillMaxHeight().background(RemDocColors.Primary)
                                     )
                                     Column(
                                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
@@ -1307,12 +1218,7 @@ private fun RemDocApp(
                                     shape = FieldRadius,
                                     border = BorderStroke(1.dp, RemDocColors.Danger.copy(alpha = 0.35f))
                                 ) {
-                                    Text(
-                                        errorBanner,
-                                        color = RemDocColors.Danger,
-                                        fontSize = 13.sp,
-                                        modifier = Modifier.fillMaxWidth().padding(12.dp)
-                                    )
+                                    Text(errorBanner, color = RemDocColors.Danger, fontSize = 13.sp, modifier = Modifier.fillMaxWidth().padding(12.dp))
                                 }
                             }
                             if (softBanner.isNotBlank()) {
@@ -1321,14 +1227,10 @@ private fun RemDocApp(
                                     shape = FieldRadius,
                                     border = BorderStroke(1.dp, RemDocColors.SoftBlue)
                                 ) {
-                                    Text(
-                                        softBanner,
-                                        color = RemDocColors.DeepBlue,
-                                        fontSize = 13.sp,
-                                        modifier = Modifier.fillMaxWidth().padding(12.dp)
-                                    )
+                                    Text(softBanner, color = RemDocColors.DeepBlue, fontSize = 13.sp, modifier = Modifier.fillMaxWidth().padding(12.dp))
                                 }
                             }
+
                             Card(
                                 colors = remDocCardColors(),
                                 shape = CardRadius,
@@ -1336,10 +1238,7 @@ private fun RemDocApp(
                             ) {
                                 Column(modifier = Modifier.padding(14.dp)) {
                                     Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(min = 44.dp)
-                                            .clickable { step1Expanded = !step1Expanded },
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable { step1Expanded = !step1Expanded },
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
@@ -1378,7 +1277,7 @@ private fun RemDocApp(
                                                         if (!fuelLocked) fuelAutoDetected = detectFuelFromCarText("$v $carEngine")
                                                     },
                                                     label = { Text("Авто") },
-                                                    placeholder = { Text("Марка и модель") },
+                                                    placeholder = { Text("Марка и модель", fontSize = 13.sp) },
                                                     singleLine = true,
                                                     colors = remDocFieldColors(),
                                                     shape = FieldRadius,
@@ -1392,7 +1291,7 @@ private fun RemDocApp(
                                                         prefs.edit().putString(KEY_CAR_YEAR, d).apply()
                                                     },
                                                     label = { Text("Год") },
-                                                    placeholder = { Text("2016") },
+                                                    placeholder = { Text("2016", fontSize = 13.sp) },
                                                     singleLine = true,
                                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                                     colors = remDocFieldColors(),
@@ -1400,72 +1299,78 @@ private fun RemDocApp(
                                                     modifier = Modifier.width(88.dp)
                                                 )
                                             }
-                                            OutlinedTextField(
-                                                value = carEngine,
-                                                onValueChange = { v ->
-                                                    carEngine = v
-                                                    prefs.edit().putString(KEY_CAR_ENGINE, v).apply()
-                                                    if (!fuelLocked) fuelAutoDetected = detectFuelFromCarText("$carInfo $v")
-                                                },
-                                                label = { Text("Двигатель") },
-                                                placeholder = { Text("Объём или код (напр. 1.6, CFNA)") },
-                                                singleLine = true,
-                                                colors = remDocFieldColors(),
-                                                shape = FieldRadius,
-                                                modifier = Modifier.fillMaxWidth()
-                                            )
-
-                                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                Text(
-                                                    text = if (!fuelLocked && fuelAutoDetected != null) {
-                                                        "Тип топлива (определено: $fuelAutoDetected)"
-                                                    } else {
-                                                        "Тип топлива"
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalAlignment = Alignment.Top
+                                            ) {
+                                                OutlinedTextField(
+                                                    value = carEngine,
+                                                    onValueChange = { v ->
+                                                        carEngine = v
+                                                        prefs.edit().putString(KEY_CAR_ENGINE, v).apply()
+                                                        if (!fuelLocked) fuelAutoDetected = detectFuelFromCarText("$carInfo $v")
                                                     },
-                                                    color = RemDocColors.Muted,
-                                                    fontSize = 12.sp
+                                                    label = { Text("Двигатель") },
+                                                    placeholder = { Text("Объём или код", fontSize = 13.sp) },
+                                                    singleLine = true,
+                                                    colors = remDocFieldColors(),
+                                                    shape = FieldRadius,
+                                                    modifier = Modifier.weight(1.1f)
                                                 )
-                                                val visibleFuels = if (fuelExpanded) {
-                                                    FUEL_OPTIONS
-                                                } else {
-                                                    listOf("Авто", "Бензин", "Дизель") +
-                                                        if (fuelType == "Газ / ГБО" || fuelType == "Гибрид") listOf(fuelType) else emptyList()
-                                                }
-                                                FlowRow(
-                                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                                ) {
-                                                    visibleFuels.forEach { option ->
-                                                        CompactChip(
-                                                            text = option,
-                                                            selected = fuelType == option,
-                                                            onClick = { handleFuelSelection(option) }
-                                                        )
-                                                    }
-                                                    if (!fuelExpanded) {
-                                                        CompactChip(
-                                                            text = "Ещё",
-                                                            selected = false,
-                                                            onClick = { fuelExpanded = true }
-                                                        )
-                                                    }
-                                                }
-                                                if (fuelExpanded) {
-                                                    Text(
-                                                        text = "Скрыть",
-                                                        color = RemDocColors.Primary,
-                                                        fontSize = 12.sp,
-                                                        modifier = Modifier
-                                                            .clip(RoundedCornerShape(6.dp))
-                                                            .clickable { fuelExpanded = false }
-                                                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                                                Box(modifier = Modifier.weight(0.9f)) {
+                                                    OutlinedTextField(
+                                                        value = fuelType,
+                                                        onValueChange = {},
+                                                        readOnly = true,
+                                                        singleLine = true,
+                                                        label = { Text("Топливо") },
+                                                        trailingIcon = {
+                                                            Text("▾", color = RemDocColors.Muted, fontSize = 14.sp)
+                                                        },
+                                                        colors = remDocFieldColors(),
+                                                        shape = FieldRadius,
+                                                        modifier = Modifier.fillMaxWidth()
                                                     )
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .matchParentSize()
+                                                            .clickable { fuelMenuExpanded = true }
+                                                    )
+                                                    DropdownMenu(
+                                                        expanded = fuelMenuExpanded,
+                                                        onDismissRequest = { fuelMenuExpanded = false },
+                                                        containerColor = RemDocColors.Card
+                                                    ) {
+                                                        FUEL_OPTIONS.forEach { option ->
+                                                            DropdownMenuItem(
+                                                                text = {
+                                                                    Text(
+                                                                        text = option,
+                                                                        fontWeight = if (option == fuelType) FontWeight.SemiBold else FontWeight.Normal,
+                                                                        color = if (option == fuelType) RemDocColors.Primary else RemDocColors.Ink
+                                                                    )
+                                                                },
+                                                                onClick = {
+                                                                    handleFuelSelection(option)
+                                                                    fuelMenuExpanded = false
+                                                                }
+                                                            )
+                                                        }
+                                                    }
                                                 }
+                                            }
+                                            if (!fuelLocked && fuelAutoDetected != null) {
+                                                Text(
+                                                    text = "Определено автоматически: $fuelAutoDetected",
+                                                    color = RemDocColors.OkDot,
+                                                    fontSize = 11.5.sp
+                                                )
                                             }
 
                                             if (!engineRunningDetected) {
                                                 Row(
-                                                    modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
+                                                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                                 ) {
@@ -1492,8 +1397,9 @@ private fun RemDocApp(
                                                 }
                                             }
 
+                                            Spacer(modifier = Modifier.height(6.dp))
                                             HorizontalDivider(color = RemDocColors.Border)
-
+                                            Spacer(modifier = Modifier.height(6.dp))
                                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                                 Row(
                                                     modifier = Modifier.fillMaxWidth(),
@@ -1535,7 +1441,12 @@ private fun RemDocApp(
                                                         symptom = it
                                                         prefs.edit().putString(KEY_SYMPTOM, it).apply()
                                                     },
-                                                    placeholder = { Text("Например: троит на холодную, не тянет в горку, менял свечи") },
+                                                    placeholder = {
+                                                        Text(
+                                                            "Например: троит на холодную, не тянет в горку, менял свечи",
+                                                            fontSize = 12.5.sp
+                                                        )
+                                                    },
                                                     minLines = 3,
                                                     maxLines = 6,
                                                     colors = remDocFieldColors(),
@@ -1544,7 +1455,7 @@ private fun RemDocApp(
                                                 )
                                             }
 
-                                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                                 Text("Когда проявляется (по желанию)", color = RemDocColors.Muted, fontSize = 12.sp)
                                                 val visibleTags = if (tagsExpanded) {
                                                     CONDITION_TAGS
@@ -1553,7 +1464,7 @@ private fun RemDocApp(
                                                     (base + selectedTags.filterNot { it in base }).distinct()
                                                 }
                                                 FlowRow(
-                                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                                 ) {
                                                     visibleTags.forEach { tag ->
@@ -1657,11 +1568,7 @@ private fun RemDocApp(
                                                         )
                                                     }
                                                     Text(
-                                                        text = if (busyScan && scanSecondsLeft > 0) {
-                                                            "$scanStatus (осталось $scanSecondsLeft сек)"
-                                                        } else {
-                                                            scanStatus
-                                                        },
+                                                        text = if (busyScan && scanSecondsLeft > 0) "$scanStatus (осталось $scanSecondsLeft сек)" else scanStatus,
                                                         color = RemDocColors.Muted,
                                                         fontSize = 12.sp
                                                     )
@@ -1730,7 +1637,7 @@ private fun RemDocApp(
                                 ResultCards(
                                     steps = steps,
                                     busy = anyBusy,
-                                    hasAdapter = selectedDevice != null && btEnabled,
+                                    hasAdapter = hasAdapter,
                                     hasPendingDraft = savedDraftJson != null,
                                     onShareReport = {
                                         val txt = buildShareReportText(
@@ -1763,6 +1670,7 @@ private fun RemDocApp(
                             }
                             Spacer(modifier = Modifier.height(16.dp))
                         }
+
                         MainTab.LIVE -> Column(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -1770,7 +1678,7 @@ private fun RemDocApp(
                                 .padding(horizontal = 14.dp, vertical = 12.dp)
                         ) {
                             LiveParamsTab(
-                                device = selectedDevice,
+                                hasAdapter = hasAdapter,
                                 busy = anyBusy,
                                 streaming = liveStreaming,
                                 rows = liveRows,
@@ -1804,7 +1712,7 @@ private fun RemDocApp(
                                 .padding(horizontal = 14.dp, vertical = 12.dp)
                         ) {
                             DtcTab(
-                                device = selectedDevice,
+                                hasAdapter = hasAdapter,
                                 busy = anyBusy,
                                 testerMode = testerMode,
                                 stored = dtcStored,
@@ -1880,78 +1788,40 @@ private fun RemDocApp(
     if (showConnectHelp) ConnectHelpDialog(onDismiss = { showConnectHelp = false })
 
     if (showDevicePicker) {
-        AlertDialog(
-            onDismissRequest = { showDevicePicker = false },
-            containerColor = RemDocColors.Card,
-            title = { Text("Выбор OBD-II адаптера", color = RemDocColors.Ink, fontWeight = FontWeight.SemiBold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (pairedDevices.isEmpty()) {
-                        Text(
-                            text = "Подходящие адаптеры не найдены. Выполните сопряжение с ELM327 в настройках Bluetooth телефона.",
-                            color = RemDocColors.Muted,
-                            fontSize = 13.sp
-                        )
-                    } else {
-                        pairedDevices.forEach { device ->
-                            val picked = device.address == selectedDevice?.address
-                            Surface(
-                                color = if (picked) RemDocColors.TintBlue else RemDocColors.InputFill,
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, if (picked) RemDocColors.Primary else RemDocColors.Border),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable {
-                                        selectedDevice = device
-                                        prefs.edit().putString(KEY_LAST_BT_ADDR, device.address).apply()
-                                        showDevicePicker = false
-                                        errorBanner = ""
-                                        scope.launch(Dispatchers.IO) {
-                                            val pingOk = runCatching { Elm327Engine(device).pingAdapter() }.getOrDefault(false)
-                                            withContext(Dispatchers.Main) {
-                                                if (!pingOk) {
-                                                    Toast.makeText(
-                                                        context,
-                                                        "Адаптер выбран, но пока не отвечает. Проверьте, вставлен ли он в разъём.",
-                                                        Toast.LENGTH_SHORT
-                                                    ).show()
-                                                }
-                                            }
-                                        }
-                                    }
-                            ) {
-                                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                                    Text(safeDeviceName(context, device), color = RemDocColors.Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                                    Text(device.address, color = RemDocColors.Muted, fontSize = 11.sp)
-                                }
+        AdapterPickerDialog(
+            currentAdapter = selectedAdapter,
+            btEnabled = btEnabled,
+            onSelect = { ref ->
+                selectedAdapter = ref
+                saveSelectedAdapter(prefs, ref)
+                showDevicePicker = false
+                errorBanner = ""
+                if (ref.type != ElmAdapterType.BLE) {
+                    scope.launch(Dispatchers.IO) {
+                        val pingOk = runCatching { Elm327Engine.create(context, ref).pingAdapter() }.getOrDefault(false)
+                        withContext(Dispatchers.Main) {
+                            if (!pingOk) {
+                                Toast.makeText(
+                                    context,
+                                    if (ref.type == ElmAdapterType.WIFI) {
+                                        "Wi-Fi адаптер выбран, но пока не отвечает. Проверьте подключение к его Wi-Fi сети."
+                                    } else {
+                                        "Адаптер выбран, но пока не отвечает. Проверьте, вставлен ли он в разъём."
+                                    },
+                                    Toast.LENGTH_SHORT
+                                ).show()
                             }
                         }
                     }
-                    HorizontalDivider(color = RemDocColors.Border)
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        TextButton(onClick = {
-                            showAllBtDevices = !showAllBtDevices
-                            pairedDevices = loadPairedDevices(context, showAll = showAllBtDevices)
-                        }) {
-                            Text(if (showAllBtDevices) "Только OBD" else "Показать все", color = RemDocColors.Primary)
-                        }
-                        TextButton(onClick = { showDevicePicker = false; showConnectHelp = true }) {
-                            Text("Помощь", color = RemDocColors.DeepBlue)
-                        }
-                    }
                 }
             },
-            confirmButton = {
-                TextButton(onClick = { openBluetoothSettings(context) }) {
-                    Text("Настройки BT", color = RemDocColors.Primary)
-                }
+            onRequestClassicPermissions = { btPermLauncher.launch(requiredBtPermissions()) },
+            onRequestBlePermissions = { blePermLauncher.launch(requiredBleScanPermissions()) },
+            onOpenHelp = {
+                showDevicePicker = false
+                showConnectHelp = true
             },
-            dismissButton = {
-                TextButton(onClick = { showDevicePicker = false }) {
-                    Text("Закрыть", color = RemDocColors.Muted)
-                }
-            }
+            onDismiss = { showDevicePicker = false }
         )
     }
 
@@ -1992,22 +1862,21 @@ private fun CompactChip(
 ) {
     Surface(
         color = if (selected) RemDocColors.SoftBlue else RemDocColors.Card,
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(8.dp),
         border = BorderStroke(1.dp, if (selected) RemDocColors.Primary else RemDocColors.Border),
         modifier = Modifier
-            .heightIn(min = 38.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
     ) {
         Box(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(
                 text = text,
                 color = if (selected) RemDocColors.DeepBlue else RemDocColors.Ink,
                 fontSize = 12.sp,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
                 softWrap = false
             )
@@ -2019,7 +1888,7 @@ private fun CompactChip(
 private fun TourTooltipOverlay(
     step: Int,
     targetTab: MainTab,
-    bottomOffset: androidx.compose.ui.unit.Dp,
+    bottomOffset: Dp,
     onNext: () -> Unit,
     onSkip: () -> Unit
 ) {
@@ -2062,60 +1931,32 @@ private fun TourTooltipOverlay(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = title,
-                            color = RemDocColors.DeepBlue,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "$step / 3",
-                            color = RemDocColors.Muted,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium
-                        )
+                        Text(title, color = RemDocColors.DeepBlue, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        Text("$step / 3", color = RemDocColors.Muted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     }
-                    Text(
-                        text = body,
-                        color = RemDocColors.Ink,
-                        fontSize = 13.5.sp,
-                        lineHeight = 19.sp
-                    )
+                    Text(body, color = RemDocColors.Ink, fontSize = 13.5.sp, lineHeight = 19.sp)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        TextButton(
-                            onClick = onSkip,
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
-                        ) {
+                        TextButton(onClick = onSkip, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)) {
                             Text("Пропустить", color = RemDocColors.Muted, fontSize = 12.5.sp)
                         }
                         Button(
                             onClick = onNext,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = RemDocColors.Primary,
-                                contentColor = Color.White
-                            ),
+                            colors = ButtonDefaults.buttonColors(containerColor = RemDocColors.Primary, contentColor = Color.White),
                             shape = RoundedCornerShape(10.dp),
                             contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp)
                         ) {
-                            Text(
-                                text = if (step >= 3) "Понятно" else "Далее",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                            Text(if (step >= 3) "Понятно" else "Далее", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
             }
             Row(modifier = Modifier.fillMaxWidth()) {
                 MainTab.entries.forEach { tab ->
-                    Box(
-                        modifier = Modifier.weight(1f),
-                        contentAlignment = Alignment.Center
-                    ) {
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
                         if (tab == targetTab) {
                             Canvas(modifier = Modifier.size(width = 18.dp, height = 10.dp)) {
                                 val path = Path().apply {
