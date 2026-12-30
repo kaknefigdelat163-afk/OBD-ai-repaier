@@ -28,6 +28,7 @@ internal const val PREFS_NAME = "remdoc_prefs"
 internal const val KEY_HIDE_WELCOME = "hide_welcome"
 internal const val KEY_ONBOARDING_DONE = "onboarding_done"
 internal const val KEY_LAST_BT_ADDR = "last_bt_addr"
+internal const val KEY_LAST_ADAPTER_JSON = "last_adapter_json"
 internal const val KEY_CAR_INFO = "car_info"
 internal const val KEY_CAR_ENGINE = "car_engine"
 internal const val KEY_CAR_YEAR = "car_year"
@@ -85,6 +86,13 @@ internal fun requiredBtPermissions(): Array<String> =
         arrayOf(Manifest.permission.BLUETOOTH, Manifest.permission.BLUETOOTH_ADMIN)
     }
 
+internal fun requiredBleScanPermissions(): Array<String> =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN)
+    } else {
+        arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+    }
+
 internal fun hasBtConnectPermission(context: Context): Boolean =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) ==
@@ -92,6 +100,28 @@ internal fun hasBtConnectPermission(context: Context): Boolean =
     } else {
         true
     }
+
+internal fun hasBleScanPermission(context: Context): Boolean =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_SCAN) ==
+            PackageManager.PERMISSION_GRANTED &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) ==
+            PackageManager.PERMISSION_GRANTED
+    } else {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
+internal fun isLikelyObdName(rawName: String): Boolean {
+    val name = rawName.lowercase(Locale.ROOT)
+    if (name.isBlank()) return false
+    val obdKeys = listOf(
+        "obd", "elm", "vlink", "v-link", "vlinker", "vgate", "konnwei", "icar",
+        "viecar", "veepeak", "carista", "scan", "ecu", "auto", "diag", "ble",
+        "bafx", "nexlink", "hhobd", "stnx", "kw90", "obdlink", "unicar"
+    )
+    return obdKeys.any { name.contains(it) }
+}
 
 @SuppressLint("MissingPermission")
 internal fun safeDeviceName(context: Context, device: BluetoothDevice?): String {
@@ -109,13 +139,7 @@ internal fun safeDeviceName(context: Context, device: BluetoothDevice?): String 
 
 @SuppressLint("MissingPermission")
 internal fun isLikelyObdDevice(context: Context, device: BluetoothDevice): Boolean {
-    val name = safeDeviceName(context, device).lowercase(Locale.ROOT)
-    val obdKeys = listOf(
-        "obd", "elm", "vlink", "v-link", "vgate", "konnwei", "icar",
-        "viecar", "veepeak", "carista", "scan", "ecu", "auto", "diag",
-        "bafx", "nexlink", "hhobd", "stnx"
-    )
-    if (obdKeys.any { name.contains(it) }) return true
+    if (isLikelyObdName(safeDeviceName(context, device))) return true
     return try {
         val major = device.bluetoothClass?.majorDeviceClass ?: return true
         major !in setOf(
@@ -143,14 +167,46 @@ internal fun loadPairedDevices(context: Context, showAll: Boolean): List<Bluetoo
         val base = if (filtered.isEmpty() && !showAll) bonded else filtered
         base.sortedWith(
             compareByDescending<BluetoothDevice> { d ->
-                val n = safeDeviceName(context, d).lowercase(Locale.ROOT)
-                n.contains("obd") || n.contains("elm") || n.contains("vgate") ||
-                    n.contains("vlink") || n.contains("konnwei") || n.contains("icar")
+                isLikelyObdName(safeDeviceName(context, d))
             }.thenBy { safeDeviceName(context, it).lowercase(Locale.ROOT) }
         )
     } catch (_: Throwable) {
         emptyList()
     }
+}
+
+internal fun loadPairedClassicAdapters(context: Context, showAll: Boolean): List<ElmAdapterRef> =
+    loadPairedDevices(context, showAll).map { dev ->
+        ElmAdapterRef(
+            type = ElmAdapterType.CLASSIC,
+            name = safeDeviceName(context, dev),
+            address = dev.address
+        )
+    }
+
+internal fun loadSavedAdapter(prefs: SharedPreferences, context: Context): ElmAdapterRef? {
+    ElmAdapterRef.fromJson(prefs.getString(KEY_LAST_ADAPTER_JSON, null))?.let { return it }
+    val legacyAddr = prefs.getString(KEY_LAST_BT_ADDR, null)?.trim().orEmpty()
+    if (legacyAddr.isBlank()) return null
+    val dev = loadPairedDevices(context, showAll = true).firstOrNull { it.address == legacyAddr }
+    return ElmAdapterRef(
+        type = ElmAdapterType.CLASSIC,
+        name = safeDeviceName(context, dev).ifBlank { legacyAddr },
+        address = legacyAddr
+    )
+}
+
+internal fun saveSelectedAdapter(prefs: SharedPreferences, ref: ElmAdapterRef?) {
+    val ed = prefs.edit()
+    if (ref == null) {
+        ed.remove(KEY_LAST_ADAPTER_JSON)
+    } else {
+        ed.putString(KEY_LAST_ADAPTER_JSON, ref.toJson().toString())
+        if (ref.type == ElmAdapterType.CLASSIC && ref.address.isNotBlank()) {
+            ed.putString(KEY_LAST_BT_ADDR, ref.address)
+        }
+    }
+    ed.apply()
 }
 
 internal fun openBluetoothSettings(context: Context) {
@@ -160,6 +216,16 @@ internal fun openBluetoothSettings(context: Context) {
         )
     }.onFailure {
         Toast.makeText(context, "Откройте настройки Bluetooth на телефоне вручную.", Toast.LENGTH_SHORT).show()
+    }
+}
+
+internal fun openWifiSettings(context: Context) {
+    runCatching {
+        context.startActivity(
+            Intent(Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    }.onFailure {
+        Toast.makeText(context, "Откройте настройки Wi-Fi на телефоне вручную.", Toast.LENGTH_SHORT).show()
     }
 }
 
