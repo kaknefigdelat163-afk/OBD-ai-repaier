@@ -3,7 +3,6 @@ package ru.obdai.scanner
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
-import android.bluetooth.BluetoothSocket
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -13,13 +12,10 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
-import java.io.InputStream
-import java.io.OutputStream
 import java.util.Locale
-import java.util.UUID
 
 class EcuUnreachableException : IOException(
-    "Адаптер подключён к телефону, но нет связи с ЭБУ автомобиля. Проверьте: 1) включено ли зажигание (положение ON); 2) нет ли обрыва линий CAN / K-Line в разъёме OBD-II или неисправности самого ЭБУ; 3) поддерживает ли ваш адаптер протокол этого авто (рекомендуется ELM327 v1.5)."
+    "Адаптер подключён к телефону, но нет связи с ЭБУ автомобиля. Проверьте: 1) включено ли зажигание (положение ON); 2) нет ли обрыва линий CAN / K-Line в разъёме OBD-II или неисправности самого ЭБУ; 3) поддерживает ли ваш адаптер протокол этого авто (рекомендуется ELM327 v1.5 / vLinker)."
 )
 
 data class LivePidRow(
@@ -42,11 +38,9 @@ data class ScanResult(
     val capturedKeys: Set<String>
 )
 
-class Elm327Engine(private val device: BluetoothDevice) {
-    private val sppUuid = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
+class Elm327Engine(private val transport: ElmTransport) {
+    constructor(device: BluetoothDevice) : this(ClassicBtTransport(device))
 
-    @Volatile
-    private var activeSocket: BluetoothSocket? = null
     @Volatile
     private var cancelled = false
 
@@ -60,6 +54,24 @@ class Elm327Engine(private val device: BluetoothDevice) {
         fun isBluetoothEnabled(context: Context): Boolean = runCatching {
             context.getSystemService(BluetoothManager::class.java)?.adapter?.isEnabled == true
         }.getOrDefault(false)
+
+        fun create(context: Context, ref: ElmAdapterRef): Elm327Engine = when (ref.type) {
+            ElmAdapterType.WIFI -> Elm327Engine(WifiElmTransport(ref.host, ref.port))
+            ElmAdapterType.BLE -> {
+                val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter
+                    ?: throw IOException("Bluetooth на телефоне недоступен")
+                val dev = runCatching { adapter.getRemoteDevice(ref.address) }.getOrNull()
+                    ?: throw IOException("Некорректный адрес BLE-адаптера")
+                Elm327Engine(BleElmTransport(context.applicationContext, dev))
+            }
+            ElmAdapterType.CLASSIC -> {
+                val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter
+                    ?: throw IOException("Bluetooth на телефоне недоступен")
+                val dev = runCatching { adapter.getRemoteDevice(ref.address) }.getOrNull()
+                    ?: throw IOException("Некорректный адрес Bluetooth-адаптера")
+                Elm327Engine(ClassicBtTransport(dev))
+            }
+        }
 
         private val PETROL_ONLY_KEYS = setOf("stft_b1", "ltft_b1", "stft_b2", "ltft_b2", "timing", "fuel_press")
         private val FREEZE_FRAME_KEYS = setOf(
@@ -109,8 +121,7 @@ class Elm327Engine(private val device: BluetoothDevice) {
 
     fun cancel() {
         cancelled = true
-        runCatching { activeSocket?.close() }
-        activeSocket = null
+        transport.cancel()
     }
 
     private fun recordLog(line: String) {
@@ -120,57 +131,13 @@ class Elm327Engine(private val device: BluetoothDevice) {
         }
     }
 
-    @SuppressLint("MissingPermission")
-    private fun connectSocketWithFallback(): BluetoothSocket {
-        var lastErr: Exception? = null
-        for (attempt in 0 until 2) {
-            if (cancelled) throw IOException("Опрос прерван пользователем")
-            // Ступень 1: стандартный SPP RFCOMM
-            try {
-                val s = device.createRfcommSocketToServiceRecord(sppUuid)
-                activeSocket = s
-                s.connect()
-                if (cancelled) {
-                    runCatching { s.close() }
-                    throw IOException("Опрос прерван пользователем")
-                }
-                return s
-            } catch (e: Exception) {
-                lastErr = e
-                runCatching { activeSocket?.close() }
-                activeSocket = null
-                if (cancelled) throw IOException("Опрос прерван пользователем")
-            }
-            // Ступень 2: резервный канал RFCOMM 1
-            try {
-                val method = device.javaClass.getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
-                val s = method.invoke(device, 1) as BluetoothSocket
-                activeSocket = s
-                s.connect()
-                if (cancelled) {
-                    runCatching { s.close() }
-                    throw IOException("Опрос прерван пользователем")
-                }
-                return s
-            } catch (e: Exception) {
-                lastErr = e
-                runCatching { activeSocket?.close() }
-                activeSocket = null
-                if (cancelled) throw IOException("Опрос прерван пользователем")
-            }
-            if (attempt == 0) Thread.sleep(600L)
-        }
-        throw lastErr ?: IOException("Не удалось подключиться к адаптеру")
-    }
-
-    private inline fun <T> withConnectedElm(block: (OutputStream, InputStream) -> T): T {
+    private inline fun <T> withConnectedElm(block: () -> T): T {
         cancelled = false
-        val sock = connectSocketWithFallback()
+        transport.connect()
         return try {
-            block(sock.outputStream, sock.inputStream)
+            block()
         } finally {
-            runCatching { sock.close() }
-            if (activeSocket === sock) activeSocket = null
+            runCatching { transport.close() }
         }
     }
 
@@ -178,8 +145,8 @@ class Elm327Engine(private val device: BluetoothDevice) {
     suspend fun pingAdapter(): Boolean = withContext(Dispatchers.IO) {
         for (attempt in 0 until 2) {
             val ok = runCatching {
-                withConnectedElm { out, inp ->
-                    val resp = sendCmd(out, inp, "ATI", 1500, allowEmpty = true)
+                withConnectedElm {
+                    val resp = sendCmd("ATI", 1500)
                     resp.contains("ELM", ignoreCase = true) ||
                         resp.contains("OBD", ignoreCase = true) ||
                         resp.contains("STN", ignoreCase = true) ||
@@ -194,34 +161,33 @@ class Elm327Engine(private val device: BluetoothDevice) {
 
     @SuppressLint("MissingPermission")
     suspend fun readCurrentRpm(): Double? = withContext(Dispatchers.IO) {
-        withConnectedElm { out, inp ->
-            initElm(out, inp)
-            verifyEcuLinkAndDetectProtocol(out, inp)
+        withConnectedElm {
+            initElm()
+            verifyEcuLinkAndDetectProtocol()
             val rpmSpec = pids.first { it.key == "rpm" }
-            queryPid(out, inp, rpmSpec)
+            queryPid(rpmSpec)
         }
     }
 
     @SuppressLint("MissingPermission")
     suspend fun readLiveTable(fuelType: String = ""): LiveTableResult = withContext(Dispatchers.IO) {
-        withConnectedElm { out, inp ->
-            initElm(out, inp)
-            val supported = verifyEcuLinkAndDetectProtocol(out, inp)
+        withConnectedElm {
+            initElm()
+            val supported = verifyEcuLinkAndDetectProtocol()
             val effectiveSpecs = selectSpecs(pids.map { it.key }, fuelType, supported)
             val rows = mutableListOf<LivePidRow>()
             val numeric = mutableMapOf<String, Double>()
-            readBatteryVoltage(out, inp)?.let { v ->
+            readBatteryVoltage()?.let { v ->
                 rows.add(LivePidRow("battery_v", "Напряжение АКБ (адаптер)", formatNum("battery_v", v), "В"))
             }
             for (spec in effectiveSpecs) {
                 if (cancelled) break
-                val v = queryPidWithRailFallback(out, inp, spec, supported)
+                val v = queryPidWithRailFallback(spec, supported)
                 if (v != null) {
                     numeric[spec.key] = v
                     rows.add(LivePidRow(spec.key, spec.label, formatNum(spec.key, v), spec.unit))
                 }
             }
-            // В readLiveTable() намеренно НЕ шлём 0151 — определяем косвенно по уже считанным датчикам
             val fuel = detectFuelIndirect(numeric)
             LiveTableResult(rows, fuel)
         }
@@ -232,9 +198,9 @@ class Elm327Engine(private val device: BluetoothDevice) {
         fuelType: String = "",
         onUpdate: (LiveTableResult) -> Unit
     ) = withContext(Dispatchers.IO) {
-        withConnectedElm { out, inp ->
-            initElm(out, inp)
-            val supported = verifyEcuLinkAndDetectProtocol(out, inp)
+        withConnectedElm {
+            initElm()
+            val supported = verifyEcuLinkAndDetectProtocol()
             val effectiveSpecs = selectSpecs(pids.map { it.key }, fuelType, supported)
             val unsupported = mutableSetOf<String>()
             var firstPass = true
@@ -242,7 +208,7 @@ class Elm327Engine(private val device: BluetoothDevice) {
             while (!cancelled && currentCoroutineContext().isActive) {
                 val rows = mutableListOf<LivePidRow>()
                 val numeric = mutableMapOf<String, Double>()
-                val batt = runCatching { readBatteryVoltage(out, inp) }.getOrNull()
+                val batt = runCatching { readBatteryVoltage() }.getOrNull()
                 if (batt != null) {
                     rows.add(LivePidRow("battery_v", "Напряжение АКБ (адаптер)", formatNum("battery_v", batt), "В"))
                 }
@@ -250,7 +216,7 @@ class Elm327Engine(private val device: BluetoothDevice) {
                     if (cancelled || !currentCoroutineContext().isActive) break
                     if (spec.key in unsupported) continue
                     val v = try {
-                        val value = queryPidWithRailFallback(out, inp, spec, supported)
+                        val value = queryPidWithRailFallback(spec, supported)
                         consecutiveErrors = 0
                         value
                     } catch (_: IOException) {
@@ -278,32 +244,30 @@ class Elm327Engine(private val device: BluetoothDevice) {
 
     @SuppressLint("MissingPermission")
     suspend fun readDtcLists(): Pair<List<String>, List<String>> = withContext(Dispatchers.IO) {
-        withConnectedElm { out, inp ->
-            initElm(out, inp)
-            verifyEcuLinkAndDetectProtocol(out, inp)
-            val stored = parseDtcs(sendCmdSafe(out, inp, "03", 3000), 0x43, lastIsCanProtocol)
-            val pending = parseDtcs(sendCmdSafe(out, inp, "07", 3000), 0x47, lastIsCanProtocol)
+        withConnectedElm {
+            initElm()
+            verifyEcuLinkAndDetectProtocol()
+            val stored = parseDtcs(sendCmdSafe("03", 3000), 0x43, lastIsCanProtocol)
+            val pending = parseDtcs(sendCmdSafe("07", 3000), 0x47, lastIsCanProtocol)
             stored to pending
         }
     }
 
     @SuppressLint("MissingPermission")
     suspend fun clearDtcs() = withContext(Dispatchers.IO) {
-        withConnectedElm { out, inp ->
-            initElm(out, inp)
-            verifyEcuLinkAndDetectProtocol(out, inp)
-            sendCmd(out, inp, "04", 3000)
+        withConnectedElm {
+            initElm()
+            verifyEcuLinkAndDetectProtocol()
+            sendCmd("04", 3000)
         }
     }
 
     @SuppressLint("MissingPermission")
     suspend fun scanIgnitionOnly(carLabel: String, fuelType: String = ""): JSONObject = withContext(Dispatchers.IO) {
-        withConnectedElm { out, inp ->
-            initElm(out, inp)
-            val supported = verifyEcuLinkAndDetectProtocol(out, inp)
-            val res = buildSnapshotJson(
-                out = out,
-                inp = inp,
+        withConnectedElm {
+            initElm()
+            val supported = verifyEcuLinkAndDetectProtocol()
+            buildSnapshotJson(
                 carLabel = carLabel,
                 mode = "no_start_ignition",
                 durationSec = 3,
@@ -312,20 +276,17 @@ class Elm327Engine(private val device: BluetoothDevice) {
                 supported = supported,
                 readDtcs = true,
                 isCrank = false
-            )
-            res.snapshot
+            ).snapshot
         }
     }
 
     @SuppressLint("MissingPermission")
     suspend fun scanCranking(durationSec: Int, fuelType: String = ""): JSONObject = withContext(Dispatchers.IO) {
-        withConnectedElm { out, inp ->
-            initElm(out, inp)
-            val supported = verifyEcuLinkAndDetectProtocol(out, inp)
+        withConnectedElm {
+            initElm()
+            val supported = verifyEcuLinkAndDetectProtocol()
             val keys = listOf("rpm", "ctrl_mod_v", "rail_press", "fuel_press", "map", "maf", "coolant")
-            val res = buildSnapshotJson(
-                out = out,
-                inp = inp,
+            buildSnapshotJson(
                 carLabel = "",
                 mode = "cranking",
                 durationSec = durationSec,
@@ -334,8 +295,7 @@ class Elm327Engine(private val device: BluetoothDevice) {
                 supported = supported,
                 readDtcs = false,
                 isCrank = true
-            )
-            res.snapshot
+            ).snapshot
         }
     }
 
@@ -348,17 +308,15 @@ class Elm327Engine(private val device: BluetoothDevice) {
         priorityKeys: List<String> = emptyList(),
         onExtended: ((Int) -> Unit)? = null
     ): ScanResult = withContext(Dispatchers.IO) {
-        withConnectedElm { out, inp ->
-            initElm(out, inp)
-            val supported = verifyEcuLinkAndDetectProtocol(out, inp)
+        withConnectedElm {
+            initElm()
+            val supported = verifyEcuLinkAndDetectProtocol()
             val baseKeys = if (focusLoad) {
                 listOf("rpm", "load", "map", "maf", "rail_press", "fuel_press", "stft_b1", "ltft_b1", "stft_b2", "ltft_b2", "throttle", "timing", "coolant", "ctrl_mod_v", "speed")
             } else {
                 pids.map { it.key }
             }
             buildSnapshotJson(
-                out = out,
-                inp = inp,
                 carLabel = carLabel,
                 mode = if (focusLoad) "running_load" else "running",
                 durationSec = durationSec,
@@ -382,13 +340,11 @@ class Elm327Engine(private val device: BluetoothDevice) {
         priorityKeys: List<String> = emptyList(),
         onExtended: ((Int) -> Unit)? = null
     ): ScanResult = withContext(Dispatchers.IO) {
-        withConnectedElm { out, inp ->
-            initElm(out, inp)
-            val supported = verifyEcuLinkAndDetectProtocol(out, inp)
+        withConnectedElm {
+            initElm()
+            val supported = verifyEcuLinkAndDetectProtocol()
             val keys = if (requestedKeys.isEmpty()) pids.map { it.key } else (requestedKeys + "rpm").distinct()
             buildSnapshotJson(
-                out = out,
-                inp = inp,
                 carLabel = carLabel,
                 mode = "targeted_step",
                 durationSec = durationSec,
@@ -403,32 +359,31 @@ class Elm327Engine(private val device: BluetoothDevice) {
         }
     }
 
-    private fun verifyEcuLinkAndDetectProtocol(out: OutputStream, inp: InputStream): Set<Int> {
-        var raw = sendCmdSafe(out, inp, "0100", 9000)
+    private fun verifyEcuLinkAndDetectProtocol(): Set<Int> {
+        var raw = sendCmdSafe("0100", 9000)
         if (!isValid0100(raw) && !cancelled) {
-            // Фоллбэк: CAN 11/500 (6), затем KWP Fast Init (5)
             for (proto in listOf("ATSP6", "ATSP5")) {
                 if (cancelled) throw IOException("Опрос прерван пользователем")
-                sendCmdSafe(out, inp, proto, 1200)
-                raw = sendCmdSafe(out, inp, "0100", 4500)
+                sendCmdSafe(proto, 1200)
+                raw = sendCmdSafe("0100", 4500)
                 if (isValid0100(raw)) break
             }
         }
         if (!isValid0100(raw)) {
             throw EcuUnreachableException()
         }
-        val dpn = sendCmdSafe(out, inp, "ATDPN", 800).replace("A", "").trim()
+        val dpn = sendCmdSafe("ATDPN", 800).replace("A", "").trim()
         val protoDigit = dpn.firstOrNull { it in '1'..'9' }
         lastIsCanProtocol = protoDigit == null || protoDigit in '6'..'9'
 
         val supported = mutableSetOf<Int>()
         parseBitmaskInto(raw, "4100", 0x00, supported)
         if (0x20 in supported && !cancelled) {
-            val raw20 = sendCmdSafe(out, inp, "0120", 1500)
+            val raw20 = sendCmdSafe("0120", 1500)
             parseBitmaskInto(raw20, "4120", 0x20, supported)
         }
         if (0x40 in supported && !cancelled) {
-            val raw40 = sendCmdSafe(out, inp, "0140", 1500)
+            val raw40 = sendCmdSafe("0140", 1500)
             parseBitmaskInto(raw40, "4140", 0x40, supported)
         }
         return supported
@@ -470,34 +425,29 @@ class Elm327Engine(private val device: BluetoothDevice) {
         }
     }
 
-    private fun queryPidWithRailFallback(
-        out: OutputStream,
-        inp: InputStream,
-        spec: PidSpec,
-        supported: Set<Int>
-    ): Double? {
+    private fun queryPidWithRailFallback(spec: PidSpec, supported: Set<Int>): Double? {
         if (spec.key == "rail_press") {
             if (supported.isEmpty() || 0x23 in supported) {
-                val v23 = queryPid(out, inp, spec)
+                val v23 = queryPid(spec)
                 if (v23 != null) return v23
             }
             if (supported.isEmpty() || 0x22 in supported) {
-                return queryPid(out, inp, railFallbackSpec)
+                return queryPid(railFallbackSpec)
             }
             return null
         }
-        return queryPid(out, inp, spec)
+        return queryPid(spec)
     }
 
-    private fun readBatteryVoltage(out: OutputStream, inp: InputStream): Double? {
-        val raw = sendCmdSafe(out, inp, "ATRV", 1000)
+    private fun readBatteryVoltage(): Double? {
+        val raw = sendCmdSafe("ATRV", 1000)
         val m = VOLTAGE_REGEX.find(raw) ?: return null
         val v = m.groupValues[1].replace(",", ".").toDoubleOrNull() ?: return null
         return if (v in 5.0..25.0) v else null
     }
 
-    private fun readVinSafe(out: OutputStream, inp: InputStream): String? = runCatching {
-        val raw = sendCmdSafe(out, inp, "0902", 700)
+    private fun readVinSafe(): String? = runCatching {
+        val raw = sendCmdSafe("0902", 700)
         val hex = stripIsoTpPayload(raw)
         val idx = hex.indexOf("4902")
         if (idx == -1) return@runCatching null
@@ -515,14 +465,9 @@ class Elm327Engine(private val device: BluetoothDevice) {
         if (vin.length == 17) vin else null
     }.getOrNull()
 
-    private fun detectFuelFromEcuSafe(
-        out: OutputStream,
-        inp: InputStream,
-        numeric: Map<String, Double>,
-        allow0151: Boolean
-    ): String? {
+    private fun detectFuelFromEcuSafe(numeric: Map<String, Double>, allow0151: Boolean): String? {
         if (allow0151) {
-            val raw51 = runCatching { sendCmdSafe(out, inp, "0151", 600) }.getOrDefault("")
+            val raw51 = runCatching { sendCmdSafe("0151", 600) }.getOrDefault("")
             val bytes51 = extractDataBytes(raw51, "4151", 1)
             if (bytes51 != null) {
                 val mapped = when (bytes51[0]) {
@@ -550,14 +495,9 @@ class Elm327Engine(private val device: BluetoothDevice) {
         return null
     }
 
-    private fun readFreezeFrameSafe(
-        out: OutputStream,
-        inp: InputStream,
-        specs: List<PidSpec>,
-        supported: Set<Int>
-    ): JSONObject = runCatching {
+    private fun readFreezeFrameSafe(specs: List<PidSpec>, supported: Set<Int>): JSONObject = runCatching {
         val frame = JSONObject()
-        val dtcRaw = sendCmdSafe(out, inp, "020200", 800)
+        val dtcRaw = sendCmdSafe("020200", 800)
         val dtcList = parseFreezeDtc(dtcRaw)
         if (dtcList.isEmpty()) return@runCatching frame
         frame.put("dtc", dtcList.first())
@@ -567,7 +507,7 @@ class Elm327Engine(private val device: BluetoothDevice) {
             val pidHex = spec.cmd.substring(2)
             val cmd = "02${pidHex}00"
             val hdr = "42${pidHex}00"
-            val raw = sendCmdSafe(out, inp, cmd, 650)
+            val raw = sendCmdSafe(cmd, 650)
             val bytes = extractDataBytes(raw, hdr, spec.bytes) ?: continue
             val v = runCatching { spec.calc(bytes) }.getOrNull() ?: continue
             if (isPlausible(spec.key, v)) {
@@ -576,7 +516,7 @@ class Elm327Engine(private val device: BluetoothDevice) {
         }
         if (supported.isEmpty() || 0x22 in supported) {
             if (!frame.has("rail_press") && !cancelled) {
-                val raw = sendCmdSafe(out, inp, "022200", 650)
+                val raw = sendCmdSafe("022200", 650)
                 val bytes = extractDataBytes(raw, "422200", 2)
                 val v = bytes?.let { runCatching { railFallbackSpec.calc(it) }.getOrNull() }
                 if (v != null && isPlausible("rail_press", v)) {
@@ -599,8 +539,6 @@ class Elm327Engine(private val device: BluetoothDevice) {
     }
 
     private fun buildSnapshotJson(
-        out: OutputStream,
-        inp: InputStream,
         carLabel: String,
         mode: String,
         durationSec: Int,
@@ -620,7 +558,7 @@ class Elm327Engine(private val device: BluetoothDevice) {
             baseSpecs
         }
 
-        val batteryBefore = if (!cancelled) runCatching { readBatteryVoltage(out, inp) }.getOrNull() else null
+        val batteryBefore = if (!cancelled) runCatching { readBatteryVoltage() }.getOrNull() else null
         val unsupported = mutableSetOf<String>()
         val samples = mutableMapOf<String, MutableList<Double>>()
         val atMinRpm = mutableMapOf<String, Double>()
@@ -643,7 +581,7 @@ class Elm327Engine(private val device: BluetoothDevice) {
                 if (cancelled || System.currentTimeMillis() >= deadline) break
                 if (spec.key in unsupported) continue
                 val v = try {
-                    val valOrNull = queryPidWithRailFallback(out, inp, spec, supported)
+                    val valOrNull = queryPidWithRailFallback(spec, supported)
                     consecutiveTimeouts = 0
                     valOrNull
                 } catch (_: IOException) {
@@ -682,7 +620,7 @@ class Elm327Engine(private val device: BluetoothDevice) {
         if (cancelled) interrupted = true
         val elapsedSec = ((System.currentTimeMillis() - startMs) / 1000L).toInt().coerceAtLeast(1)
 
-        val batteryAfter = if (!interrupted && !cancelled) runCatching { readBatteryVoltage(out, inp) }.getOrNull() else null
+        val batteryAfter = if (!interrupted && !cancelled) runCatching { readBatteryVoltage() }.getOrNull() else null
         val batteryDisplay = batteryAfter ?: batteryBefore
 
         val metrics = JSONArray()
@@ -716,10 +654,9 @@ class Elm327Engine(private val device: BluetoothDevice) {
         if (isCrank && batteryAfter != null) root.put("battery_after", "${round2(batteryAfter)} В")
         if (isCrank && interrupted) root.put("crank_note", "Связь прервалась при прокрутке стартером (возможна сильная просадка АКБ/массы)")
 
-        // При прокрутке стартером (просадка АКБ) отключаем 0902 и 0151
         if (!isCrank && !interrupted && !cancelled) {
-            readVinSafe(out, inp)?.let { root.put("vin", it) }
-            detectFuelFromEcuSafe(out, inp, samples.mapValues { it.value.average() }, allow0151 = true)?.let {
+            readVinSafe()?.let { root.put("vin", it) }
+            detectFuelFromEcuSafe(samples.mapValues { it.value.average() }, allow0151 = true)?.let {
                 root.put("ecu_detected_fuel", it)
             }
         } else if (!isCrank) {
@@ -740,11 +677,11 @@ class Elm327Engine(private val device: BluetoothDevice) {
         }
 
         if (readDtcs && !interrupted && !cancelled) {
-            val stored = parseDtcs(sendCmdSafe(out, inp, "03", 2500), 0x43, lastIsCanProtocol)
-            val pending = parseDtcs(sendCmdSafe(out, inp, "07", 2500), 0x47, lastIsCanProtocol)
+            val stored = parseDtcs(sendCmdSafe("03", 2500), 0x43, lastIsCanProtocol)
+            val pending = parseDtcs(sendCmdSafe("07", 2500), 0x47, lastIsCanProtocol)
             root.put("stored_dtc", JSONArray(stored))
             root.put("pending_dtc", JSONArray(pending))
-            val ff = readFreezeFrameSafe(out, inp, selectedSpecs, supported)
+            val ff = readFreezeFrameSafe(selectedSpecs, supported)
             if (ff.length() > 0) root.put("freeze_frame", ff)
         }
 
@@ -794,18 +731,18 @@ class Elm327Engine(private val device: BluetoothDevice) {
         return if (interrupted && coverage < 85) combined.coerceAtMost(85) else combined.coerceIn(0, 100)
     }
 
-    private fun initElm(out: OutputStream, inp: InputStream) {
-        sendCmdSafe(out, inp, "ATZ", 1800)
-        sendCmdSafe(out, inp, "ATE0", 800)
-        sendCmdSafe(out, inp, "ATL0", 600)
-        sendCmdSafe(out, inp, "ATS0", 600)
-        sendCmdSafe(out, inp, "ATH0", 600)
-        sendCmdSafe(out, inp, "ATAT1", 600)
-        sendCmdSafe(out, inp, "ATSP0", 1200)
+    private fun initElm() {
+        sendCmdSafe("ATZ", 1800)
+        sendCmdSafe("ATE0", 800)
+        sendCmdSafe("ATL0", 600)
+        sendCmdSafe("ATS0", 600)
+        sendCmdSafe("ATH0", 600)
+        sendCmdSafe("ATAT1", 600)
+        sendCmdSafe("ATSP0", 1200)
     }
 
-    private fun queryPid(out: OutputStream, inp: InputStream, spec: PidSpec): Double? {
-        val raw = sendCmd(out, inp, spec.cmd, 1200, allowEmpty = true)
+    private fun queryPid(spec: PidSpec): Double? {
+        val raw = sendCmd(spec.cmd, 1200)
         if (raw.isBlank()) return null
         val upper = raw.uppercase(Locale.US)
         if ("NO DATA" in upper || "ERROR" in upper || "STOPPED" in upper || "UNABLE" in upper) return null
@@ -873,7 +810,6 @@ class Elm327Engine(private val device: BluetoothDevice) {
         val idx = clean.indexOf(tag)
         if (idx == -1) return emptyList()
         var start = idx + 2
-        // На CAN (ISO 15765-4) сразу после 43/47 идёт 1 байт счётчика ошибок
         if (isCan) {
             if (start + 2 > clean.length) return emptyList()
             start += 2
@@ -898,50 +834,12 @@ class Elm327Engine(private val device: BluetoothDevice) {
         return "$sys$d1${word.substring(1)}"
     }
 
-    private fun sendCmdSafe(out: OutputStream, inp: InputStream, cmd: String, timeoutMs: Int): String =
-        runCatching { sendCmd(out, inp, cmd, timeoutMs, allowEmpty = true) }.getOrDefault("")
+    private fun sendCmdSafe(cmd: String, timeoutMs: Int): String =
+        runCatching { sendCmd(cmd, timeoutMs) }.getOrDefault("")
 
-    private fun sendCmd(
-        out: OutputStream,
-        inp: InputStream,
-        cmd: String,
-        timeoutMs: Int,
-        allowEmpty: Boolean = false
-    ): String {
-        if (cancelled) throw IOException("Опрос прерван пользователем")
-        while (inp.available() > 0) inp.read()
-        out.write((cmd + "\r").toByteArray(Charsets.US_ASCII))
-        out.flush()
-        val sb = StringBuilder()
-        val buf = ByteArray(128)
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (!cancelled && System.currentTimeMillis() < deadline) {
-            if (inp.available() > 0) {
-                val n = inp.read(buf)
-                if (n > 0) {
-                    sb.append(String(buf, 0, n, Charsets.US_ASCII))
-                    val text = sb.toString()
-                    if ('>' in text) break
-                    val up = text.uppercase(Locale.US)
-                    if (text.contains('\r') || text.contains('\n')) {
-                        if ("NO DATA" in up || "STOPPED" in up || "CAN ERROR" in up ||
-                            "FB ERROR" in up || "ERROR" in up || up.trim() == "?"
-                        ) {
-                            break
-                        }
-                    }
-                }
-            } else {
-                Thread.sleep(20)
-            }
-        }
-        val resp = sb.toString()
+    private fun sendCmd(cmd: String, timeoutMs: Int): String {
+        val resp = transport.sendCommand(cmd, timeoutMs)
         recordLog("> $cmd | ${resp.replace(Regex("[\r\n]+"), " ").replace(">", "").trim()}")
-        if (cancelled) throw IOException("Опрос прерван пользователем")
-        if (sb.isEmpty() && !allowEmpty) throw IOException("Таймаут ответа от адаптера на команду $cmd")
-        if (sb.isEmpty() && allowEmpty) throw IOException("Таймаут ответа от адаптера на команду $cmd")
-        // Пауза 25 мс после '>' для стабильности на K-Line и блоках с медленным буфером
-        Thread.sleep(25)
         return resp
     }
 
