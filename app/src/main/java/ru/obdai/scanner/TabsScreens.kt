@@ -1,6 +1,5 @@
 package ru.obdai.scanner
 
-import android.bluetooth.BluetoothDevice
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -103,7 +102,7 @@ private fun DiagPromoCard(text: String, onClick: () -> Unit) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LiveParamsTab(
-    device: BluetoothDevice?,
+    hasAdapter: Boolean,
     busy: Boolean,
     streaming: Boolean,
     rows: List<LivePidRow>,
@@ -173,7 +172,7 @@ fun LiveParamsTab(
 
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
             Button(
-                enabled = (!busy || streaming) && device != null,
+                enabled = (!busy || streaming) && hasAdapter,
                 shape = FieldRadius,
                 colors = if (streaming) {
                     ButtonDefaults.buttonColors(containerColor = RemDocColors.Danger, contentColor = Color.White)
@@ -267,7 +266,7 @@ fun LiveParamsTab(
 
 @Composable
 fun DtcTab(
-    device: BluetoothDevice?,
+    hasAdapter: Boolean,
     busy: Boolean,
     testerMode: Boolean,
     stored: List<String>,
@@ -310,14 +309,14 @@ fun DtcTab(
 
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
             Button(
-                enabled = !busy && device != null,
+                enabled = !busy && hasAdapter,
                 shape = FieldRadius,
                 contentPadding = PaddingValues(horizontal = 12.dp),
                 onClick = onReadDtcs,
                 modifier = Modifier.weight(1f).height(48.dp)
             ) { Text("Прочитать", maxLines = 1, softWrap = false) }
             OutlinedButton(
-                enabled = !busy && (device != null || testerMode) && (stored.isNotEmpty() || pending.isNotEmpty()),
+                enabled = !busy && (hasAdapter || testerMode) && (stored.isNotEmpty() || pending.isNotEmpty()),
                 shape = FieldRadius,
                 contentPadding = PaddingValues(horizontal = 12.dp),
                 onClick = { askClear = true },
